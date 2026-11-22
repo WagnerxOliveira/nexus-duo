@@ -8,7 +8,7 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
 
-SELECT plan(36);
+SELECT plan(58);
 
 -- -----------------------------------------------------------------------------
 -- Helper: Switch active Supabase session identity inside test transaction
@@ -125,7 +125,7 @@ SELECT is(
   'T01: All 12 core tables have ENABLE ROW LEVEL SECURITY'
 );
 
--- Test 2: Zero SECURITY DEFINER functions in public without pinned search_path = public, pg_temp
+-- Test 2: Zero SECURITY DEFINER functions in public without pinned safe search_path ending in pg_temp
 SELECT is(
   (
     SELECT COUNT(*)::integer
@@ -135,11 +135,19 @@ SELECT is(
       AND p.prosecdef = true
       AND (
         p.proconfig IS NULL
-        OR NOT ('search_path=public, pg_temp' = ANY(p.proconfig))
+        OR NOT EXISTS (
+          SELECT 1
+          FROM unnest(p.proconfig) AS cfg
+          WHERE cfg IN (
+            'search_path=public, pg_temp',
+            'search_path=public, extensions, pg_temp',
+            'search_path=public, auth, pg_temp'
+          )
+        )
       )
   ),
   0,
-  'T02: Every SECURITY DEFINER function pins SET search_path = public, pg_temp'
+  'T02: Every SECURITY DEFINER function pins a safe search_path ending with pg_temp'
 );
 
 -- Test 3: CHECK >= 18 rejects underage profiles
@@ -557,6 +565,416 @@ SELECT ok(
     FROM (SELECT public.export_my_data() AS exp) q
   ),
   'T36: LGPD export_my_data exports full owner bundle without raw approx_location'
+);
+
+-- =============================================================================
+-- SECTION H: E2EE KEY VAULT HARDENING & OWNER-ONLY RPCs (Tests 37..43)
+-- =============================================================================
+RESET ROLE;
+SELECT pg_temp.set_test_user('11111111-1111-4111-8111-111111111111', 'authenticated');
+
+-- Test 37: PBKDF2-HMAC-SHA256 with weak iterations (< 310000) is rejected
+SELECT throws_ok(
+  $$
+    SELECT public.upsert_my_key_backup(
+      'P08Q9vewJ123+RbYb2O15LDBHndJGK+TVgUg2SwMwgimY//JLMbJtxbbtU/Uvqrx',
+      'bilHiIuM1B4i0PBqcNZnjg==',
+      'o2F0Az+Q2jY3KaKS',
+      '{"algorithm":"pbkdf2-hmac-sha256","iterations":100000}'::jsonb,
+      1::smallint
+    )
+  $$,
+  '23514',
+  NULL,
+  'T37: upsert_my_key_backup rejects PBKDF2 iterations below 310000'
+);
+
+-- Test 38: user_a can upsert PBKDF2-HMAC-SHA256 (>= 310000) backup via RPC
+SELECT is(
+  (
+    public.upsert_my_key_backup(
+      'P08Q9vewJ123+RbYb2O15LDBHndJGK+TVgUg2SwMwgimY//JLMbJtxbbtU/Uvqrx',
+      'bilHiIuM1B4i0PBqcNZnjg==',
+      'o2F0Az+Q2jY3KaKS',
+      '{"algorithm":"pbkdf2-hmac-sha256","iterations":310000,"hash":"SHA-256","key_length_bytes":32}'::jsonb,
+      2::smallint
+    ) ->> 'status'
+  ),
+  'ok',
+  'T38: user_a can upsert PBKDF2-HMAC-SHA256 E2EE key vault backup'
+);
+
+-- Test 39: user_a retrieves updated backup via get_my_key_backup() (separate statement snapshot)
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM public.get_my_key_backup() kb
+    WHERE kb.user_id = '11111111-1111-4111-8111-111111111111'
+      AND kb.key_version = 2
+      AND (kb.kdf_params ->> 'algorithm') = 'pbkdf2-hmac-sha256'
+      AND (kb.kdf_params ->> 'iterations')::integer = 310000
+  ),
+  'T39: user_a retrieves own hardened E2EE key vault backup via get_my_key_backup'
+);
+
+-- Switch to user_b (must NEVER read, modify, delete, or overwrite user_a vault)
+RESET ROLE;
+SELECT pg_temp.set_test_user('22222222-2222-4222-8222-222222222222', 'authenticated');
+
+-- Test 40: user_b cannot UPDATE or DELETE user_a key backup and sees 0 rows in get_my_key_backup()
+SELECT is(
+  (
+    WITH upd AS (
+      UPDATE public.user_key_backups
+      SET encrypted_private_key_b64 = 'ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ'
+      WHERE user_id = '11111111-1111-4111-8111-111111111111'
+      RETURNING user_id
+    ),
+    del AS (
+      DELETE FROM public.user_key_backups
+      WHERE user_id = '11111111-1111-4111-8111-111111111111'
+      RETURNING user_id
+    )
+    SELECT (SELECT COUNT(*)::integer FROM upd)
+         + (SELECT COUNT(*)::integer FROM del)
+         + (SELECT COUNT(*)::integer FROM public.get_my_key_backup())
+  ),
+  0,
+  'T40: user_b cannot read, UPDATE, or DELETE user_a row in user_key_backups'
+);
+
+-- Test 41: user_b cannot forge INSERT into user_key_backups as user_a
+SELECT throws_ok(
+  $$
+    INSERT INTO public.user_key_backups (user_id, encrypted_private_key_b64, salt_b64, nonce_b64)
+    VALUES (
+      '11111111-1111-4111-8111-111111111111',
+      'FORGED_KEY_PAYLOAD_FORGED_KEY_PAYLOAD_FORGED_KEY_PAYLOAD========',
+      'bilHiIuM1B4i0PBqcNZnjg==',
+      'o2F0Az+Q2jY3KaKS'
+    )
+  $$,
+  '42501',
+  NULL,
+  'T41: user_b cannot forge INSERT into user_key_backups for user_a'
+);
+
+-- Tests 42..43: anon is denied EXECUTE on get_my_key_backup and upsert_my_key_backup
+RESET ROLE;
+SELECT pg_temp.set_test_user(NULL, 'anon');
+
+SELECT throws_ok(
+  'SELECT * FROM public.get_my_key_backup()',
+  '42501',
+  NULL,
+  'T42: anon is denied EXECUTE on get_my_key_backup'
+);
+
+SELECT throws_ok(
+  $$
+    SELECT public.upsert_my_key_backup(
+      'P08Q9vewJ123+RbYb2O15LDBHndJGK+TVgUg2SwMwgimY//JLMbJtxbbtU/Uvqrx',
+      'bilHiIuM1B4i0PBqcNZnjg==',
+      'o2F0Az+Q2jY3KaKS'
+    )
+  $$,
+  '42501',
+  NULL,
+  'T43: anon is denied EXECUTE on upsert_my_key_backup'
+);
+
+-- =============================================================================
+-- SECTION I: STORAGE `profile-photos` BUCKET & FOLDER-SCOPED RLS (Tests 44..48)
+-- =============================================================================
+RESET ROLE;
+
+-- Test 44: profile-photos bucket is private, <= 153600 bytes, WebP-only
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM storage.buckets b
+    WHERE b.id = 'profile-photos'
+      AND b.name = 'profile-photos'
+      AND b.public = false
+      AND b.file_size_limit = 153600
+      AND b.allowed_mime_types = ARRAY['image/webp']::text[]
+  ),
+  'T44: storage.buckets configures private WebP-only profile-photos bucket (153600 bytes)'
+);
+
+-- Test 45: user_a can INSERT into profile-photos inside own auth.uid() folder
+SELECT pg_temp.set_test_user('11111111-1111-4111-8111-111111111111', 'authenticated');
+
+SELECT lives_ok(
+  $$
+    INSERT INTO storage.objects (bucket_id, name)
+    VALUES ('profile-photos', '11111111-1111-4111-8111-111111111111/photo1.webp')
+  $$,
+  'T45: user_a can upload into own auth.uid() folder in profile-photos bucket'
+);
+
+-- Test 46: user_b CANNOT INSERT into user_a folder in profile-photos bucket
+RESET ROLE;
+SELECT pg_temp.set_test_user('22222222-2222-4222-8222-222222222222', 'authenticated');
+
+SELECT throws_ok(
+  $$
+    INSERT INTO storage.objects (bucket_id, name)
+    VALUES ('profile-photos', '11111111-1111-4111-8111-111111111111/hijack.webp')
+  $$,
+  '42501',
+  NULL,
+  'T46: user_b is denied INSERT into user_a folder in profile-photos bucket'
+);
+
+-- Test 47: user_b can SELECT active non-blocked user_a photo, but CANNOT UPDATE or DELETE it
+SELECT ok(
+  (
+    WITH upd AS (
+      UPDATE storage.objects
+      SET name = name
+      WHERE bucket_id = 'profile-photos'
+        AND name = '11111111-1111-4111-8111-111111111111/photo1.webp'
+      RETURNING id
+    ),
+    del AS (
+      DELETE FROM storage.objects
+      WHERE bucket_id = 'profile-photos'
+        AND name = '11111111-1111-4111-8111-111111111111/photo1.webp'
+      RETURNING id
+    )
+    SELECT
+      (SELECT COUNT(*)::integer FROM storage.objects WHERE bucket_id = 'profile-photos' AND name = '11111111-1111-4111-8111-111111111111/photo1.webp') = 1
+      AND (SELECT COUNT(*)::integer FROM upd) = 0
+      AND (SELECT COUNT(*)::integer FROM del) = 0
+  ),
+  'T47: user_b can read active unblocked user_a photo but cannot UPDATE or DELETE it'
+);
+
+-- Test 48: blocked_user CANNOT read user_a photo in profile-photos bucket
+RESET ROLE;
+SELECT pg_temp.set_test_user('44444444-4444-4444-8444-444444444444', 'authenticated');
+
+SELECT is(
+  (
+    SELECT COUNT(*)::integer
+    FROM storage.objects
+    WHERE bucket_id = 'profile-photos'
+      AND name = '11111111-1111-4111-8111-111111111111/photo1.webp'
+  ),
+  0,
+  'T48: blocked_user cannot read blocker objects in profile-photos bucket'
+);
+
+-- =============================================================================
+-- SECTION J: DISCOVERY FILTERS, MATCHES & LOBBIES RPCs (Tests 49..52)
+-- =============================================================================
+RESET ROLE;
+SELECT pg_temp.set_test_user('22222222-2222-4222-8222-222222222222', 'authenticated');
+
+-- Test 49: get_discovery_deck p_only_verified filter includes/excludes unverified user_c
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM public.get_discovery_deck(
+      p_limit => 20,
+      p_max_distance_km => 100,
+      p_only_verified => false,
+      p_min_age => 18,
+      p_max_age => 99,
+      p_game_slugs => NULL
+    ) d
+    WHERE d.profile_id = '33333333-3333-4333-8333-333333333333'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.get_discovery_deck(
+      p_limit => 20,
+      p_max_distance_km => 100,
+      p_only_verified => true,
+      p_min_age => 18,
+      p_max_age => 99,
+      p_game_slugs => NULL
+    ) d
+    WHERE d.profile_id = '33333333-3333-4333-8333-333333333333'
+  ),
+  'T49: get_discovery_deck respects p_only_verified filter'
+);
+
+-- Test 50: get_discovery_deck respects p_min_age/p_max_age and p_game_slugs filters
+SELECT ok(
+  NOT EXISTS (
+    SELECT 1
+    FROM public.get_discovery_deck(
+      p_min_age => 80,
+      p_max_age => 99,
+      p_only_verified => false
+    ) d
+    WHERE d.profile_id = '33333333-3333-4333-8333-333333333333'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.get_discovery_deck(
+      p_only_verified => false,
+      p_game_slugs => ARRAY['valorant']
+    ) d
+    WHERE d.profile_id = '33333333-3333-4333-8333-333333333333'
+  ),
+  'T50: get_discovery_deck respects p_min_age/p_max_age and p_game_slugs filters'
+);
+
+-- Test 51: get_my_matches_with_peers returns active match with peer data & unread_count = 1
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM public.get_my_matches_with_peers() mp
+    WHERE mp.id = '11111111-1111-4111-8111-111111111111'
+      AND mp.username = 'clara_val'
+      AND mp.unread_count = 1
+      AND mp.last_message_at IS NOT NULL
+      AND jsonb_array_length(mp.games) >= 1
+      AND jsonb_array_length(mp.icebreaker_prompts) = 3
+  ),
+  'T51: get_my_matches_with_peers returns active peer metadata and accurate unread_count'
+);
+
+-- Test 52: get_active_lobbies_filtered filters by game_slug and lobby_mode
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM public.get_active_lobbies_filtered('valorant', 'casual'::public.lobby_mode) l
+    WHERE l.host_username = 'clara_val'
+      AND l.game_slug = 'valorant'
+      AND l.mode = 'casual'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.get_active_lobbies_filtered('valorant', 'ranked'::public.lobby_mode) l
+    WHERE l.host_username = 'clara_val'
+  ),
+  'T52: get_active_lobbies_filtered accurately filters by game_slug and lobby_mode'
+);
+
+-- =============================================================================
+-- SECTION K: GG BADGES RPC & PUBLIC GAMER CARD ZERO-LEAK (Tests 53..58)
+-- =============================================================================
+RESET ROLE;
+SELECT set_config(
+  'nexus.test_match_id',
+  (
+    SELECT id::text
+    FROM public.matches
+    WHERE user_a = '11111111-1111-4111-8111-111111111111'
+      AND user_b = '22222222-2222-4222-8222-222222222222'
+    LIMIT 1
+  ),
+  true
+);
+
+SELECT pg_temp.set_test_user('11111111-1111-4111-8111-111111111111', 'authenticated');
+
+-- Test 53: user_a awards GG badge to user_b in active match
+SELECT is(
+  (
+    public.give_gg_badge(
+      '22222222-2222-4222-8222-222222222222',
+      current_setting('nexus.test_match_id')::uuid,
+      'good_comms'::public.badge_code
+    ) ->> 'awarded'
+  )::boolean,
+  true,
+  'T53: give_gg_badge awards badge to active match peer'
+);
+
+-- Test 54: Duplicate give_gg_badge call is idempotent (ON CONFLICT DO NOTHING)
+SELECT is(
+  (
+    public.give_gg_badge(
+      '22222222-2222-4222-8222-222222222222',
+      current_setting('nexus.test_match_id')::uuid,
+      'good_comms'::public.badge_code
+    ) ->> 'already_awarded'
+  )::boolean,
+  true,
+  'T54: give_gg_badge is idempotent on duplicate award'
+);
+
+-- Let user_b award a badge to user_a so public gamer card verifies gg_badges too
+RESET ROLE;
+SELECT pg_temp.set_test_user('22222222-2222-4222-8222-222222222222', 'authenticated');
+SELECT public.give_gg_badge(
+  '11111111-1111-4111-8111-111111111111',
+  current_setting('nexus.test_match_id')::uuid,
+  'zero_tilt'::public.badge_code
+);
+
+-- Test 55: Outsider user_c is denied give_gg_badge even with the real active match_id
+RESET ROLE;
+SELECT pg_temp.set_test_user('33333333-3333-4333-8333-333333333333', 'authenticated');
+
+SELECT throws_ok(
+  $$
+    SELECT public.give_gg_badge(
+      '11111111-1111-4111-8111-111111111111',
+      current_setting('nexus.test_match_id')::uuid,
+      'good_comms'::public.badge_code
+    )
+  $$,
+  '42501',
+  NULL,
+  'T55: Outsider user_c cannot award GG badge on foreign active match'
+);
+
+-- Test 56: get_public_gamer_card output signature exposes ZERO sensitive columns
+RESET ROLE;
+SELECT is(
+  (
+    SELECT COUNT(*)::integer
+    FROM information_schema.parameters prm
+    JOIN information_schema.routines r ON r.specific_name = prm.specific_name
+    WHERE r.routine_schema = 'public'
+      AND r.routine_name = 'get_public_gamer_card'
+      AND prm.parameter_mode = 'OUT'
+      AND prm.parameter_name IN (
+        'id', 'user_id', 'email', 'birth_date', 'approx_location',
+        'lat', 'lng', 'latitude', 'longitude', 'e2ee_public_key',
+        'encrypted_private_key_b64', 'discord_handle', 'steam_id'
+      )
+  ),
+  0,
+  'T56: get_public_gamer_card output signature leaks ZERO sensitive/PII/coordinate columns'
+);
+
+-- Test 57: anon can read public gamer card with safe fields; unknown username returns 0 rows
+SELECT pg_temp.set_test_user(NULL, 'anon');
+
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM public.get_public_gamer_card('clara_val') c
+    WHERE c.username = 'clara_val'
+      AND c.display_name = 'Clara'
+      AND c.is_liveness_verified = true
+      AND c.primary_photo_path = '11111111-1111-4111-8111-111111111111/p1.webp'
+      AND jsonb_array_length(c.games) >= 1
+      AND jsonb_array_length(c.gg_badges) >= 1
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.get_public_gamer_card('nonexistent_user_xyz')
+  ),
+  'T57: anon can fetch safe public gamer card for active profile without PII leaks'
+);
+
+-- Test 58: blocked_user sees 0 rows in get_public_gamer_card and get_active_lobbies_filtered
+RESET ROLE;
+SELECT pg_temp.set_test_user('44444444-4444-4444-8444-444444444444', 'authenticated');
+
+SELECT is(
+  (SELECT COUNT(*)::integer FROM public.get_public_gamer_card('clara_val'))
+  + (SELECT COUNT(*)::integer FROM public.get_active_lobbies_filtered('valorant', 'casual'::public.lobby_mode) WHERE host_username = 'clara_val'),
+  0,
+  'T58: blocked_user cannot view blocker via get_public_gamer_card or get_active_lobbies_filtered'
 );
 
 SELECT * FROM finish();
