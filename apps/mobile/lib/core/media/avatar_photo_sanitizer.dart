@@ -28,9 +28,12 @@ class SanitizedAvatarImage {
 }
 
 /// Strips EXIF, GPS, XMP, and comment metadata on-device prior to uploading
-/// profile photos to Supabase Storage (`avatars` bucket, 1 MiB limit).
+/// profile photos to Supabase Storage (`profile-photos` bucket).
 class AvatarPhotoSanitizer {
   const AvatarPhotoSanitizer({this.maxUploadBytes = 1024 * 1024});
+
+  /// Free-tier budget cap for sanitized profile photos (80 KB).
+  static const int maxProfilePhotoBytes = 80 * 1024;
 
   final int maxUploadBytes;
 
@@ -60,9 +63,12 @@ class AvatarPhotoSanitizer {
     if (value == null) return sanitized;
 
     if (value.bytes.length > maxUploadBytes) {
+      final limitLabel = maxUploadBytes >= 1024 * 1024
+          ? '${(maxUploadBytes / (1024 * 1024)).toStringAsFixed(1)} MiB'
+          : '${(maxUploadBytes / 1024).round()} KB';
       return FailureResult<SanitizedAvatarImage>(
         ValidationFailure(
-          'Foto excede o limite de ${(maxUploadBytes / (1024 * 1024)).toStringAsFixed(1)} MiB após otimização.',
+          'Foto excede o limite de $limitLabel após otimização.',
         ),
       );
     }

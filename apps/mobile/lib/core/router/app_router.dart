@@ -11,7 +11,9 @@ import '../../features/discovery/domain/discovery_entities.dart';
 import '../../features/discovery/presentation/match_celebration_screen.dart';
 import '../../features/legal/presentation/legal_terms_screen.dart';
 import '../../features/onboarding/presentation/onboarding_screen.dart';
+import '../../features/profile/presentation/edit_profile_screen.dart';
 import '../../features/shared/domain/nexus_repositories.dart';
+import '../../features/verification/presentation/liveness_camera_screen.dart';
 import '../providers/app_providers.dart';
 import 'app_shell.dart';
 
@@ -81,6 +83,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/onboarding',
         builder: (context, state) => const OnboardingScreen(),
+      ),
+      GoRoute(
+        path: '/profile/edit',
+        builder: (context, state) => const EditProfileScreen(),
+      ),
+      GoRoute(
+        path: '/verify-liveness',
+        builder: (context, state) => const LivenessCameraScreen(),
       ),
       GoRoute(path: '/app', builder: (context, state) => const NexusAppShell()),
       GoRoute(

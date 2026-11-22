@@ -3,6 +3,71 @@ import 'match_scoring_strategy.dart';
 
 enum SwipeAction { like, pass, superDuo }
 
+/// Immutable filters applied to the Daily Loot Drop discovery deck and
+/// forwarded to the `get_discovery_deck` Supabase RPC.
+class DiscoveryFilters {
+  const DiscoveryFilters({
+    this.minAge = defaultMinAge,
+    this.maxAge = defaultMaxAge,
+    this.maxDistanceKm = defaultMaxDistanceKm,
+    this.onlyVerified = false,
+    this.gameSlugs = const <String>[],
+  });
+
+  static const int defaultMinAge = 18;
+  static const int defaultMaxAge = 60;
+  static const int defaultMaxDistanceKm = 100;
+
+  final int minAge;
+  final int maxAge;
+  final int maxDistanceKm;
+  final bool onlyVerified;
+  final List<String> gameSlugs;
+
+  int get activeFilterCount {
+    var count = 0;
+    if (minAge != defaultMinAge || maxAge != defaultMaxAge) count++;
+    if (maxDistanceKm != defaultMaxDistanceKm) count++;
+    if (onlyVerified) count++;
+    if (gameSlugs.isNotEmpty) count++;
+    return count;
+  }
+
+  bool get hasActiveFilters => activeFilterCount > 0;
+
+  DiscoveryFilters copyWith({
+    int? minAge,
+    int? maxAge,
+    int? maxDistanceKm,
+    bool? onlyVerified,
+    List<String>? gameSlugs,
+  }) {
+    final nextMin = (minAge ?? this.minAge).clamp(18, 99);
+    final nextMax = (maxAge ?? this.maxAge).clamp(nextMin, 99);
+    return DiscoveryFilters(
+      minAge: nextMin,
+      maxAge: nextMax,
+      maxDistanceKm: (maxDistanceKm ?? this.maxDistanceKm).clamp(5, 500),
+      onlyVerified: onlyVerified ?? this.onlyVerified,
+      gameSlugs: List<String>.unmodifiable(gameSlugs ?? this.gameSlugs),
+    );
+  }
+
+  Map<String, dynamic> toRpcParams({
+    int limit = 20,
+    bool profileOnlyVerified = false,
+  }) {
+    return <String, dynamic>{
+      'p_limit': limit,
+      'p_min_age': minAge,
+      'p_max_age': maxAge,
+      'p_max_distance_km': maxDistanceKm,
+      'p_only_verified': onlyVerified || profileOnlyVerified,
+      'p_game_slugs': gameSlugs.isEmpty ? null : gameSlugs,
+    };
+  }
+}
+
 class DiscoveryCandidate {
   const DiscoveryCandidate({required this.profile, required this.breakdown});
 

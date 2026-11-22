@@ -165,18 +165,44 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen> {
+class _ChatScreenState extends ConsumerState<ChatScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _inputController = TextEditingController();
   final Set<String> _revealedImageIds = <String>{};
   List<ChatMessage> _messages = <ChatMessage>[];
   bool _isLoading = true;
   bool _isSending = false;
+  bool _realtimeActive = false;
   StreamSubscription<List<ChatMessage>>? _subscription;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_loadAndSubscribe());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      unawaited(_disconnectRealtime());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_loadAndSubscribe());
+    }
+  }
+
+  Future<void> _disconnectRealtime() async {
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      await sub.cancel();
+    }
+    if (mounted && _realtimeActive) {
+      setState(() => _realtimeActive = false);
+    }
   }
 
   Future<void> _loadAndSubscribe() async {
@@ -187,14 +213,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       _messages = res.valueOrNull ?? <ChatMessage>[];
       _isLoading = false;
     });
+    await _subscription?.cancel();
+    if (!mounted) return;
     _subscription = repo.watchMessages(widget.match).listen((updated) {
       if (!mounted) return;
       setState(() => _messages = updated);
     });
+    if (mounted && !_realtimeActive) {
+      setState(() => _realtimeActive = true);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_subscription?.cancel());
     _inputController.dispose();
     super.dispose();
