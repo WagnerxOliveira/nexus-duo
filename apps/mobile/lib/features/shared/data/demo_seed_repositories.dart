@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../../../core/crypto/e2ee_cipher.dart';
+import '../../../core/crypto/e2ee_vault_backup_cipher.dart';
 import '../../../core/domain/value_objects/gamer_age.dart';
 import '../../../core/domain/value_objects/weekly_schedule_mask.dart';
 import '../../../core/errors/app_failure.dart';
@@ -38,7 +39,9 @@ class DemoSeedStore {
   static const String _biaPubB64 =
       'lNvQ74Jl1TvHOHYNNRoJlf1cMAwwfAEBT7nK5iPNTyk=';
 
+  late final InMemorySecureKeyVault myKeyVault;
   late final AesGcmE2EECipher myCipher;
+  EncryptedKeyBackupPayload? encryptedKeyBackup;
   final Map<String, ({String password, bool verified})> demoAccounts =
       <String, ({String password, bool verified})>{
         'clara@nexusduo.app': (password: 'K9#vQ2!pX4', verified: true),
@@ -60,14 +63,15 @@ class DemoSeedStore {
       <String, List<ChatMessage>>{};
   final Map<String, StreamController<List<ChatMessage>>> _messageStreams =
       <String, StreamController<List<ChatMessage>>>{};
+  final StreamController<List<DuoLobby>> _lobbyStreamController =
+      StreamController<List<DuoLobby>>.broadcast();
 
   void _initialize() {
-    myCipher = AesGcmE2EECipher(
-      keyVault: InMemorySecureKeyVault.fromBase64(
-        privateKeyB64: _claraPrivB64,
-        publicKeyB64: _claraPubB64,
-      ),
+    myKeyVault = InMemorySecureKeyVault.fromBase64(
+      privateKeyB64: _claraPrivB64,
+      publicKeyB64: _claraPubB64,
     );
+    myCipher = AesGcmE2EECipher(keyVault: myKeyVault);
 
     final lucasCipher = AesGcmE2EECipher(
       keyVault: InMemorySecureKeyVault.fromBase64(
@@ -532,6 +536,14 @@ class DemoSeedStore {
       () => StreamController<List<ChatMessage>>.broadcast(),
     );
   }
+
+  Stream<List<DuoLobby>> get lobbyStream => _lobbyStreamController.stream;
+
+  void emitLobbies() {
+    if (!_lobbyStreamController.isClosed) {
+      _lobbyStreamController.add(List<DuoLobby>.unmodifiable(lobbies));
+    }
+  }
 }
 
 class DemoSeedAuthRepository implements IAuthRepository {
@@ -953,10 +965,12 @@ class DemoSeedProfileRepository implements IProfileRepository {
   Future<Result<String>> uploadSanitizedAvatar({
     required Uint8List rawBytes,
     required String fileName,
-    int position = 0,
+    int position = 1,
     bool isPrimary = true,
   }) async {
-    const sanitizer = AvatarPhotoSanitizer();
+    const sanitizer = AvatarPhotoSanitizer(
+      maxUploadBytes: AvatarPhotoSanitizer.maxProfilePhotoBytes,
+    );
     final sanitizedRes = sanitizer.sanitize(rawBytes);
     final sanitized = sanitizedRes.valueOrNull;
     if (sanitized == null) {
@@ -965,10 +979,97 @@ class DemoSeedProfileRepository implements IProfileRepository {
             const ValidationFailure('Falha ao sanitizar avatar.'),
       );
     }
+    final slot = position.clamp(1, 4);
     final cleanName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-    return Success<String>(
-      'demo://${_store.myProfile.id}/$cleanName.${sanitized.format.extension}',
-    );
+    final storagePath =
+        'profile-photos/${_store.myProfile.id}/slot_${slot}_$cleanName.${sanitized.format.extension}';
+    final updatedPhotos = List<String>.from(_store.myProfile.photoPaths);
+    if (slot - 1 < updatedPhotos.length) {
+      updatedPhotos[slot - 1] = storagePath;
+    } else if (updatedPhotos.length < 4) {
+      updatedPhotos.add(storagePath);
+    }
+    _store.myProfile = _store.myProfile.copyWith(photoPaths: updatedPhotos);
+    return Success<String>(storagePath);
+  }
+
+  @override
+  Future<Result<void>> saveEncryptedKeyBackup(
+    EncryptedKeyBackupPayload backup,
+  ) async {
+    _store.encryptedKeyBackup = backup;
+    return const Success<void>(null);
+  }
+
+  @override
+  Future<Result<EncryptedKeyBackupPayload?>> restoreEncryptedKeyBackup() async {
+    return Success<EncryptedKeyBackupPayload?>(_store.encryptedKeyBackup);
+  }
+
+  @override
+  Future<Result<String>> updateFuzzedLocation({
+    required double latitude,
+    required double longitude,
+    required String cityLabel,
+  }) async {
+    if (latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180) {
+      return const FailureResult<String>(
+        ValidationFailure('Coordenadas inválidas para fuzzing de localização.'),
+      );
+    }
+    final cleanCity = cityLabel.trim().isEmpty
+        ? _store.myProfile.cityLabel
+        : cityLabel.trim();
+    _store.myProfile = _store.myProfile.copyWith(cityLabel: cleanCity);
+    return Success<String>(cleanCity);
+  }
+
+  @override
+  Future<Result<void>> saveVerifiedGameRank({
+    required String gameTitle,
+    required String rankLabel,
+    required String gamertag,
+  }) async {
+    final lower = gameTitle.trim().toLowerCase();
+    final updatedGames = List<UserGameEntry>.from(_store.myProfile.games);
+    final idx = updatedGames.indexWhere((g) => g.title.toLowerCase() == lower);
+    if (idx != -1) {
+      updatedGames[idx] = updatedGames[idx].copyWith(
+        rankLabel: rankLabel,
+        isRankOcrVerified: true,
+        verifiedGamertag: gamertag,
+      );
+    } else {
+      final catalogMatch = _store.gamesCatalog
+          .where((g) => g.title.toLowerCase() == lower)
+          .firstOrNull;
+      final entry =
+          (catalogMatch ??
+                  UserGameEntry(
+                    gameId: 900 + updatedGames.length,
+                    title: gameTitle.trim(),
+                    slug: lower.replaceAll(RegExp(r'[^a-z0-9]+'), '-'),
+                    genres: const <String>['Competitivo'],
+                    platforms: const <GamerPlatform>[GamerPlatform.pc],
+                    supportsCrossplay: false,
+                    priorityOrder: (updatedGames.length + 1).clamp(1, 5),
+                  ))
+              .copyWith(
+                rankLabel: rankLabel,
+                isRankOcrVerified: true,
+                verifiedGamertag: gamertag,
+              );
+      if (updatedGames.length < 5) {
+        updatedGames.add(entry);
+      } else {
+        updatedGames[updatedGames.length - 1] = entry;
+      }
+    }
+    _store.myProfile = _store.myProfile.copyWith(games: updatedGames);
+    return const Success<void>(null);
   }
 }
 
@@ -981,15 +1082,30 @@ class DemoSeedDiscoveryRepository implements IDiscoveryRepository {
   Future<Result<List<DiscoveryCandidate>>> fetchDailyLootDrop({
     required GamerProfile me,
     required IMatchScoringStrategy strategy,
+    DiscoveryFilters filters = const DiscoveryFilters(),
   }) async {
+    final requireVerified = me.onlyVerifiedFilter || filters.onlyVerified;
     final candidates = <DiscoveryCandidate>[];
     for (final profile in _store.discoveryPool) {
       if (_store.blockedIds.contains(profile.id) ||
           _store.swipedIds.contains(profile.id)) {
         continue;
       }
-      if (me.onlyVerifiedFilter && !profile.isLivenessVerified) {
+      if (requireVerified && !profile.isLivenessVerified) {
         continue;
+      }
+      if (profile.age.years < filters.minAge ||
+          profile.age.years > filters.maxAge) {
+        continue;
+      }
+      if (profile.approximateDistanceKm > filters.maxDistanceKm) {
+        continue;
+      }
+      if (filters.gameSlugs.isNotEmpty) {
+        final hasMatchingGame = profile.games.any(
+          (g) => filters.gameSlugs.contains(g.slug),
+        );
+        if (!hasMatchingGame) continue;
       }
       final breakdown = strategy.calculate(
         me: me,
@@ -1121,7 +1237,34 @@ class DemoSeedLobbyRepository implements ILobbyRepository {
       discordHandle: host.discordHandle,
     );
     _store.lobbies.insert(0, created);
+    _store.emitLobbies();
     return Success<DuoLobby>(created);
+  }
+
+  @override
+  Stream<List<DuoLobby>> watchActiveLobbies({
+    String? gameFilter,
+    LobbyMode? modeFilter,
+  }) {
+    return _store.lobbyStream.map((all) {
+      final now = DateTime.now();
+      return all
+          .where((lobby) {
+            if (!lobby.isActiveAt(now)) return false;
+            if (_store.blockedIds.contains(lobby.hostId)) return false;
+            if (gameFilter != null &&
+                gameFilter.isNotEmpty &&
+                gameFilter != 'Todos' &&
+                lobby.gameTitle.toLowerCase() != gameFilter.toLowerCase()) {
+              return false;
+            }
+            if (modeFilter != null && lobby.mode != modeFilter) {
+              return false;
+            }
+            return true;
+          })
+          .toList(growable: false);
+    });
   }
 }
 

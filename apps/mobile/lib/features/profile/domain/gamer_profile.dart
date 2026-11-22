@@ -209,6 +209,7 @@ class GamerProfile {
     this.dailyImpressions = 0,
     this.isNewbie = false,
     this.avatarGradientHex = const <int>[0xFF8B5CF6, 0xFFEC4899],
+    this.photoPaths = const <String>[],
     this.onlyVerifiedFilter = false,
     this.receiverFirstMode = false,
   });
@@ -239,6 +240,7 @@ class GamerProfile {
   final int dailyImpressions;
   final bool isNewbie;
   final List<int> avatarGradientHex;
+  final List<String> photoPaths;
   final bool onlyVerifiedFilter;
   final bool receiverFirstMode;
 
@@ -268,6 +270,8 @@ class GamerProfile {
     String? gender,
     List<String>? interestedIn,
     String? bio,
+    String? promptQuestion,
+    String? promptAnswer,
     String? cityLabel,
     GamerDna? gamerDna,
     WeeklyScheduleMask? scheduleMask,
@@ -278,6 +282,7 @@ class GamerProfile {
     String? e2eePublicKeyB64,
     String? discordHandle,
     String? steamId,
+    List<String>? photoPaths,
     bool? onlyVerifiedFilter,
     bool? receiverFirstMode,
   }) {
@@ -289,8 +294,8 @@ class GamerProfile {
       gender: gender ?? this.gender,
       interestedIn: interestedIn ?? this.interestedIn,
       bio: bio ?? this.bio,
-      promptQuestion: promptQuestion,
-      promptAnswer: promptAnswer,
+      promptQuestion: promptQuestion ?? this.promptQuestion,
+      promptAnswer: promptAnswer ?? this.promptAnswer,
       cityLabel: cityLabel ?? this.cityLabel,
       distanceKmBucket: distanceKmBucket,
       approximateDistanceKm: approximateDistanceKm,
@@ -306,6 +311,7 @@ class GamerProfile {
       dailyImpressions: dailyImpressions,
       isNewbie: isNewbie,
       avatarGradientHex: avatarGradientHex,
+      photoPaths: photoPaths ?? this.photoPaths,
       onlyVerifiedFilter: onlyVerifiedFilter ?? this.onlyVerifiedFilter,
       receiverFirstMode: receiverFirstMode ?? this.receiverFirstMode,
     );

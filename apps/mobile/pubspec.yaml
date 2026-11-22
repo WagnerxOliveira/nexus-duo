@@ -23,6 +23,9 @@ dependencies:
   path_provider: ^2.1.5
   url_launcher: ^6.3.1
   image_picker: ^1.1.2
+  camera: ^0.11.1
+  share_plus: ^10.1.4
+  geolocator: ^13.0.2
   google_mlkit_face_detection: ^0.13.1
   google_mlkit_text_recognition: ^0.15.0
 

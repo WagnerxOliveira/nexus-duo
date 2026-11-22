@@ -66,10 +66,166 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
         : const HybridGamerScoringStrategy();
   }
 
+  Future<void> _openFiltersSheet() async {
+    final current = ref.read(discoveryFiltersProvider);
+    final catalog = ref.read(demoSeedStoreProvider).gamesCatalog;
+    var ageRange = RangeValues(
+      current.minAge.toDouble().clamp(18.0, 60.0).toDouble(),
+      current.maxAge.toDouble().clamp(18.0, 60.0).toDouble(),
+    );
+    var maxDistance = current.maxDistanceKm
+        .toDouble()
+        .clamp(5.0, 200.0)
+        .toDouble();
+    var onlyVerified = current.onlyVerified;
+    final selectedSlugs = Set<String>.from(current.gameSlugs);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: NexusColors.bgSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(NexusRadii.xl),
+        ),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                NexusSpacing.lg,
+                NexusSpacing.lg,
+                NexusSpacing.lg,
+                MediaQuery.viewInsetsOf(ctx).bottom + NexusSpacing.lg,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            'Filtros do Daily Loot Drop',
+                            style: Theme.of(ctx).textTheme.titleLarge,
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('discovery_filters_reset_cta'),
+                          onPressed: () {
+                            setModalState(() {
+                              ageRange = const RangeValues(18, 60);
+                              maxDistance = 100;
+                              onlyVerified = false;
+                              selectedSlugs.clear();
+                            });
+                          },
+                          child: const Text('Limpar'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: NexusSpacing.md),
+                    Text(
+                      'Faixa etária: ${ageRange.start.round()} – ${ageRange.end.round()} anos',
+                      style: Theme.of(ctx).textTheme.labelLarge,
+                    ),
+                    RangeSlider(
+                      key: const Key('discovery_filters_age_slider'),
+                      values: ageRange,
+                      min: 18,
+                      max: 60,
+                      divisions: 42,
+                      labels: RangeLabels(
+                        '${ageRange.start.round()}',
+                        '${ageRange.end.round()}',
+                      ),
+                      onChanged: (values) =>
+                          setModalState(() => ageRange = values),
+                    ),
+                    const SizedBox(height: NexusSpacing.sm),
+                    Text(
+                      'Distância máxima: ${maxDistance.round()} km',
+                      style: Theme.of(ctx).textTheme.labelLarge,
+                    ),
+                    Slider(
+                      key: const Key('discovery_filters_distance_slider'),
+                      value: maxDistance,
+                      min: 5,
+                      max: 200,
+                      divisions: 39,
+                      label: '${maxDistance.round()} km',
+                      onChanged: (value) =>
+                          setModalState(() => maxDistance = value),
+                    ),
+                    SwitchListTile.adaptive(
+                      key: const Key('discovery_filters_verified_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      value: onlyVerified,
+                      onChanged: (v) => setModalState(() => onlyVerified = v),
+                      title: const Text('Apenas perfis verificados'),
+                      subtitle: const Text('Exige selo Selfie Liveness ativo'),
+                    ),
+                    const SizedBox(height: NexusSpacing.sm),
+                    Text(
+                      'Filtrar por jogo',
+                      style: Theme.of(ctx).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: NexusSpacing.sm),
+                    Wrap(
+                      spacing: NexusSpacing.sm,
+                      runSpacing: NexusSpacing.sm,
+                      children: catalog.take(8).map((game) {
+                        final selected = selectedSlugs.contains(game.slug);
+                        return FilterChip(
+                          label: Text(game.title),
+                          selected: selected,
+                          onSelected: (isOn) {
+                            setModalState(() {
+                              if (isOn) {
+                                selectedSlugs.add(game.slug);
+                              } else {
+                                selectedSlugs.remove(game.slug);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: NexusSpacing.lg),
+                    NexusGradientButton(
+                      key: const Key('discovery_filters_apply_cta'),
+                      label: 'Aplicar Filtros',
+                      icon: Icons.check_rounded,
+                      onPressed: () {
+                        ref
+                            .read(discoveryFiltersProvider.notifier)
+                            .state = DiscoveryFilters(
+                          minAge: ageRange.start.round(),
+                          maxAge: ageRange.end.round(),
+                          maxDistanceKm: maxDistance.round(),
+                          onlyVerified: onlyVerified,
+                          gameSlugs: selectedSlugs.toList(growable: false),
+                        );
+                        Navigator.of(sheetCtx).pop();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final deckAsync = ref.watch(discoveryDeckProvider);
     final strategy = ref.watch(scoringStrategyProvider);
+    final filters = ref.watch(discoveryFiltersProvider);
     final width = MediaQuery.sizeOf(context).width;
     final horizontalPad = width < NexusBreakpoints.mobileCompactMax
         ? NexusSpacing.pageCompact
@@ -89,40 +245,62 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
                   horizontalPad,
                   NexusSpacing.sm,
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            'Daily Loot Drop',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.headlineMedium,
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                'Daily Loot Drop',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(
+                                  context,
+                                ).textTheme.headlineMedium,
+                              ),
+                              Text(
+                                'Próximo drop curado às 20:00 • Sem swipe infinito',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                            ],
                           ),
-                          Text(
-                            'Próximo drop curado às 20:00 • Sem swipe infinito',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                        const SizedBox(width: NexusSpacing.xs),
+                        IconButton.outlined(
+                          key: const Key('discovery_filters_button'),
+                          tooltip: 'Filtros do Daily Loot Drop',
+                          onPressed: _openFiltersSheet,
+                          icon: Badge(
+                            isLabelVisible: filters.hasActiveFilters,
+                            label: Text('${filters.activeFilterCount}'),
+                            child: const Icon(
+                              Icons.filter_list_rounded,
+                              size: 20,
+                              color: NexusColors.accentCyber,
+                            ),
                           ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: NexusSpacing.sm),
-                    ActionChip(
-                      onPressed: _toggleStrategy,
-                      avatar: const Icon(
-                        Icons.tune_rounded,
-                        size: 16,
-                        color: NexusColors.accentCyber,
-                      ),
-                      label: Text(
-                        strategy is HybridGamerScoringStrategy
-                            ? 'Híbrido'
-                            : 'Co-op Duo',
-                      ),
+                        ),
+                        const SizedBox(width: 4),
+                        ActionChip(
+                          onPressed: _toggleStrategy,
+                          avatar: const Icon(
+                            Icons.tune_rounded,
+                            size: 16,
+                            color: NexusColors.accentCyber,
+                          ),
+                          label: Text(
+                            strategy is HybridGamerScoringStrategy
+                                ? 'Híbrido'
+                                : 'Co-op',
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
