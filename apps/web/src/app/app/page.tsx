@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { SecondMonitorWorkspace } from '@/features/second-monitor/SecondMonitorWorkspace';
 
@@ -9,5 +9,15 @@ export const metadata: Metadata = {
 };
 
 export default function AppPage() {
-  return <SecondMonitorWorkspace />;
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-nexus-void text-xs text-nexus-text-secondary">
+          Inicializando Modo 2º Monitor...
+        </div>
+      }
+    >
+      <SecondMonitorWorkspace />
+    </Suspense>
+  );
 }

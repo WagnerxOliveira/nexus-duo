@@ -11,13 +11,16 @@ import {
   Heart,
   MapPin,
   RotateCcw,
+  Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
 import {
   GG_BADGE_CATALOG,
   type DiscoveryCandidate,
+  type DiscoveryFilters,
   type GamerProfile,
   type SwipeAction,
 } from '@/core/domain/types';
@@ -32,6 +35,8 @@ interface DiscoveryDeckViewProps {
   onResetDeck: () => void;
   strategyMode: 'hybrid' | 'coop';
   onChangeStrategy: (mode: 'hybrid' | 'coop') => void;
+  filters: DiscoveryFilters;
+  onChangeFilters: (next: DiscoveryFilters) => void;
 }
 
 export function DiscoveryDeckView({
@@ -41,13 +46,22 @@ export function DiscoveryDeckView({
   onResetDeck,
   strategyMode,
   onChangeStrategy,
+  filters,
+  onChangeFilters,
 }: DiscoveryDeckViewProps) {
   const [expanded, setExpanded] = useState(false);
   const [superNoteOpen, setSuperNoteOpen] = useState(false);
   const [superNote, setSuperNote] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const current = candidates[0];
+  const activeFilterCount = [
+    filters.onlyVerified,
+    Boolean(filters.gameQuery?.trim()),
+    (filters.minAge ?? 18) > 18 || (filters.maxAge ?? 50) < 50,
+    (filters.maxDistanceKm ?? 100) < 100,
+  ].filter(Boolean).length;
 
   async function triggerSwipe(action: SwipeAction, note?: string) {
     if (!current || busy) return;
@@ -75,35 +89,203 @@ export function DiscoveryDeckView({
           </h1>
         </div>
 
-        <div
-          className="inline-flex rounded-xl border border-white/10 bg-nexus-surface p-1 text-xs"
-          role="group"
-          aria-label="Estratégia de Scoring"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => onChangeStrategy('hybrid')}
-            className={`rounded-lg px-3 py-1.5 font-semibold transition ${
-              strategyMode === 'hybrid'
-                ? 'bg-nexus-primary text-white shadow-nexus-primary'
-                : 'text-nexus-text-secondary hover:text-white'
+            data-testid="discovery-filters-toggle"
+            onClick={() => setFiltersOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              filtersOpen || activeFilterCount > 0
+                ? 'border-nexus-cyber/50 bg-nexus-cyber/15 text-nexus-cyber'
+                : 'border-white/10 bg-nexus-surface text-nexus-text-secondary hover:text-white'
             }`}
           >
-            Híbrido
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Filtros</span>
+            {activeFilterCount > 0 && (
+              <span className="nexus-tabular rounded-full bg-nexus-cyber px-1.5 py-0.5 text-[10px] font-bold text-nexus-void">
+                {activeFilterCount}
+              </span>
+            )}
           </button>
-          <button
-            type="button"
-            onClick={() => onChangeStrategy('coop')}
-            className={`rounded-lg px-3 py-1.5 font-semibold transition ${
-              strategyMode === 'coop'
-                ? 'bg-nexus-cyber text-nexus-void shadow-nexus-cyber'
-                : 'text-nexus-text-secondary hover:text-white'
-            }`}
+
+          <div
+            className="inline-flex rounded-xl border border-white/10 bg-nexus-surface p-1 text-xs"
+            role="group"
+            aria-label="Estratégia de Scoring"
           >
-            Co-op Agora
-          </button>
+            <button
+              type="button"
+              onClick={() => onChangeStrategy('hybrid')}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                strategyMode === 'hybrid'
+                  ? 'bg-nexus-primary text-white shadow-nexus-primary'
+                  : 'text-nexus-text-secondary hover:text-white'
+              }`}
+            >
+              Híbrido
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeStrategy('coop')}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                strategyMode === 'coop'
+                  ? 'bg-nexus-cyber text-nexus-void shadow-nexus-cyber'
+                  : 'text-nexus-text-secondary hover:text-white'
+              }`}
+            >
+              Co-op Agora
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Collapsible Discovery Filters Panel */}
+      {filtersOpen && (
+        <section
+          data-testid="discovery-filters-panel"
+          aria-label="Filtros do Daily Loot Drop"
+          className="nexus-surface-card space-y-3 rounded-2xl p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-nexus-cyber">
+              Filtros de Descoberta
+            </span>
+            <button
+              type="button"
+              data-testid="filter-reset-button"
+              onClick={() =>
+                onChangeFilters({
+                  minAge: 18,
+                  maxAge: 50,
+                  maxDistanceKm: 100,
+                  onlyVerified: false,
+                  gameQuery: '',
+                })
+              }
+              className="text-[11px] font-semibold text-nexus-text-secondary hover:text-white"
+            >
+              Limpar filtros
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="filter-game-search"
+                className="mb-1 block text-[11px] font-semibold text-nexus-text-secondary"
+              >
+                Buscar por jogo
+              </label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-nexus-text-muted" />
+                <input
+                  id="filter-game-search"
+                  data-testid="filter-game-input"
+                  type="text"
+                  value={filters.gameQuery ?? ''}
+                  onChange={(e) =>
+                    onChangeFilters({ ...filters, gameQuery: e.target.value })
+                  }
+                  placeholder="Ex.: Stardew, Valorant, LoL..."
+                  className="w-full rounded-xl border border-white/10 bg-nexus-void py-2 pl-8 pr-3 text-xs text-white placeholder:text-nexus-text-muted focus:border-nexus-cyber focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-nexus-text-secondary">
+                <label htmlFor="filter-distance">Distância máxima</label>
+                <span className="nexus-tabular text-nexus-cyber">
+                  até {filters.maxDistanceKm ?? 100} km
+                </span>
+              </div>
+              <input
+                id="filter-distance"
+                data-testid="filter-distance-slider"
+                type="range"
+                min={5}
+                max={200}
+                step={5}
+                value={filters.maxDistanceKm ?? 100}
+                onChange={(e) =>
+                  onChangeFilters({
+                    ...filters,
+                    maxDistanceKm: Number(e.target.value),
+                  })
+                }
+                className="mt-1.5 w-full accent-nexus-cyber"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="filter-min-age"
+                className="mb-1 block text-[11px] font-semibold text-nexus-text-secondary"
+              >
+                Idade mín. (18+)
+              </label>
+              <input
+                id="filter-min-age"
+                data-testid="filter-min-age-input"
+                type="number"
+                min={18}
+                max={filters.maxAge ?? 50}
+                value={filters.minAge ?? 18}
+                onChange={(e) =>
+                  onChangeFilters({
+                    ...filters,
+                    minAge: Math.max(18, Number(e.target.value) || 18),
+                  })
+                }
+                className="nexus-tabular w-full rounded-xl border border-white/10 bg-nexus-void px-3 py-1.5 text-xs text-white focus:border-nexus-primary focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="filter-max-age"
+                className="mb-1 block text-[11px] font-semibold text-nexus-text-secondary"
+              >
+                Idade máx.
+              </label>
+              <input
+                id="filter-max-age"
+                data-testid="filter-max-age-input"
+                type="number"
+                min={filters.minAge ?? 18}
+                max={99}
+                value={filters.maxAge ?? 50}
+                onChange={(e) =>
+                  onChangeFilters({
+                    ...filters,
+                    maxAge: Math.min(99, Math.max(18, Number(e.target.value) || 50)),
+                  })
+                }
+                className="nexus-tabular w-full rounded-xl border border-white/10 bg-nexus-void px-3 py-1.5 text-xs text-white focus:border-nexus-primary focus:outline-none"
+              />
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 self-end rounded-xl border border-white/10 bg-nexus-void/70 px-3 py-2 text-xs text-nexus-text-secondary">
+              <input
+                type="checkbox"
+                data-testid="filter-verified-checkbox"
+                checked={Boolean(filters.onlyVerified)}
+                onChange={(e) =>
+                  onChangeFilters({
+                    ...filters,
+                    onlyVerified: e.target.checked,
+                  })
+                }
+                className="h-3.5 w-3.5 accent-nexus-cyber"
+              />
+              <span>Só Verificados</span>
+            </label>
+          </div>
+        </section>
+      )}
 
       {!current ? (
         <div className="nexus-surface-card flex flex-col items-center justify-center rounded-[24px] p-10 text-center">
