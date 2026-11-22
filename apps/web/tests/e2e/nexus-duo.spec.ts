@@ -25,7 +25,7 @@ async function assertNoHorizontalOverflow(page: Page) {
   expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
 }
 
-test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', () => {
+test.describe('NEXUS DUO Web — SEO, Auth/Legal BR, Viral Card/OG, 2o Monitor & E2EE Vault', () => {
   test('Landing Page (/): SEO, Security Headers, APK CTA e Zero Overflow (Desktop + Mobile)', async ({
     page,
   }) => {
@@ -59,12 +59,13 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
       .textContent();
     expect(jsonLdText).toContain('SoftwareApplication');
 
-    // APK Download CTA + /app CTA
+    // APK Download CTA + /app CTA + /auth/login CTA
     const apkLink = page
       .locator('a[href="https://github.com/WagnerxOliveira/nexus-duo/releases/latest"]')
       .first();
     await expect(apkLink).toBeVisible();
     await expect(page.locator('a[href="/app"]').first()).toBeVisible();
+    await expect(page.locator('a[href="/auth/login"]').first()).toBeVisible();
 
     await assertNoHorizontalOverflow(page);
 
@@ -84,7 +85,106 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
     expect(errors).toEqual([]);
   });
 
-  test('Public Viral Gamer DNA Card (/u/valkyrie e /u/biacozy)', async ({ page }) => {
+  test('Auth Parity (/auth/login, /auth/register 4-layer policy, /auth/verify-otp, /legal, /onboarding)', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+
+    // 1. /auth/login (Desktop + Mobile)
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const loginRes = await page.goto('/auth/login', { waitUntil: 'networkidle' });
+    expect(loginRes?.status()).toBe(200);
+    await expect(page.getByTestId('auth-login-page')).toBeVisible();
+    await expect(page.getByTestId('login-discord-button')).toBeVisible();
+    await expect(page.getByTestId('login-demo-button')).toHaveAttribute(
+      'href',
+      '/app?demo=1',
+    );
+    await assertNoHorizontalOverflow(page);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(120);
+    await assertNoHorizontalOverflow(page);
+
+    // 2. /auth/register with live 4-layer password policy validation
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const regRes = await page.goto('/auth/register', { waitUntil: 'networkidle' });
+    expect(regRes?.status()).toBe(200);
+    await expect(page.getByTestId('auth-register-page')).toBeVisible();
+    await expect(page.getByTestId('password-policy-checklist')).toBeVisible();
+
+    await page.getByTestId('register-email-input').fill('valk.gamer@nexusduo.app');
+    await page
+      .getByTestId('register-confirm-email-input')
+      .fill('valk.gamer@nexusduo.app');
+
+    // Type a password containing a blocked person name (leetspeak "M4r1@")
+    await page.getByTestId('register-password-input').fill('M4r1@#98Xz');
+    await expect(page.getByTestId('password-person-name-warning')).toBeVisible();
+
+    // Replace with compliant strong password
+    await page.getByTestId('register-password-input').fill('Xq#7kP9z!R');
+    await expect(page.getByTestId('password-person-name-warning')).toHaveCount(0);
+    await expect(page.getByTestId('password-policy-checklist')).toContainText(
+      'Blindada',
+    );
+    await assertNoHorizontalOverflow(page);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(120);
+    await assertNoHorizontalOverflow(page);
+
+    // 3. /auth/verify-otp + /auth/forgot-password + /auth/reset-password
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/auth/verify-otp?email=valk@nexusduo.app&purpose=signup_verify', {
+      waitUntil: 'networkidle',
+    });
+    await expect(page.getByTestId('auth-verify-otp-page')).toBeVisible();
+    await expect(page.getByTestId('otp-code-input')).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    await page.goto('/auth/forgot-password', { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('auth-forgot-password-page')).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    await page.goto('/auth/reset-password', { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('auth-reset-password-page')).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    // 4. /legal (Termos BR, LGPD, Segurança & Conduta — Desktop + Mobile)
+    const legalRes = await page.goto('/legal', { waitUntil: 'networkidle' });
+    expect(legalRes?.status()).toBe(200);
+    await expect(page.getByTestId('legal-br-page')).toBeVisible();
+    await expect(page.getByText('ECA (Lei nº 8.069/1990)')).toBeVisible();
+    await page.getByTestId('legal-tab-privacy').click();
+    await expect(page.getByText('Seus Direitos como Titular')).toBeVisible();
+    await page.getByTestId('legal-tab-safety').click();
+    await expect(
+      page.getByText('Tolerância Zero a Crimes Cibernéticos'),
+    ).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(120);
+    await assertNoHorizontalOverflow(page);
+
+    // 5. /onboarding (4-step wizard)
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/onboarding', { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('onboarding-wizard')).toBeVisible();
+    await page.getByTestId('onboarding-display-name').fill('Valkyrie');
+    await page.getByTestId('onboarding-username').fill('valkyrie_web');
+    await page.getByTestId('onboarding-next-button').click();
+    await expect(page.getByTestId('onboarding-game-search')).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Public Viral Gamer DNA Card (/u/valkyrie, /u/biacozy) & Dynamic OG PNG', async ({
+    page,
+    request,
+  }) => {
     const errors = trackConsoleErrors(page);
 
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -96,6 +196,13 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
     await expect(page.getByText('Estrategista Serena')).toBeVisible();
     await expect(page.getByText('Valorant').first()).toBeVisible();
     await expect(page.getByText('Zero Tilt')).toBeVisible();
+
+    // Dynamic Open Graph 1200x630 PNG endpoint
+    const ogRes = await request.get('/u/valkyrie/opengraph-image');
+    expect(ogRes.status()).toBe(200);
+    expect(ogRes.headers()['content-type']).toContain('image/png');
+    const ogBody = await ogRes.body();
+    expect(ogBody.byteLength).toBeGreaterThan(5000);
 
     await assertNoHorizontalOverflow(page);
 
@@ -121,13 +228,13 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
     expect(errors).toEqual([]);
   });
 
-  test('Web App Modo 2º Monitor (/app): Descoberta -> Match -> Chat E2EE -> Lobby -> LGPD', async ({
+  test('Web App Modo 2º Monitor (/app?demo=1): Filtros -> Match -> Chat E2EE -> Cofre E2EE -> Lobby -> LGPD', async ({
     page,
   }) => {
     const errors = trackConsoleErrors(page);
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/app', { waitUntil: 'networkidle' });
+    await page.goto('/app?demo=1', { waitUntil: 'networkidle' });
 
     // Discovery Deck + Seeded Match + Right Context Panel (>= 1440px) visible
     await expect(page.getByTestId('discovery-card')).toBeVisible();
@@ -137,6 +244,15 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
       'livres em comum',
     );
     await assertNoHorizontalOverflow(page);
+
+    // Test Discovery Filters (game search filter -> finds Bia for Stardew, then reset)
+    await page.getByTestId('discovery-filters-toggle').click();
+    await expect(page.getByTestId('discovery-filters-panel')).toBeVisible();
+    await page.getByTestId('filter-game-input').fill('Stardew');
+    await expect(page.getByTestId('discovery-card')).toContainText('Bia');
+    await page.getByTestId('filter-reset-button').click();
+    await expect(page.getByTestId('discovery-card')).toBeVisible();
+    await page.getByTestId('discovery-filters-toggle').click();
 
     if (SCREENSHOT_DIR) {
       mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -160,6 +276,35 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
     await page.getByTestId('chat-send-button').click();
     await expect(page.getByText(customMsg)).toBeVisible();
 
+    // Open Multi-Device E2EE Vault modal directly from Chat header & run real PBKDF2 310k backup + restore
+    await page.getByTestId('chat-open-vault-button').click();
+    await expect(page.getByTestId('e2ee-vault-modal')).toBeVisible();
+    await page.getByTestId('vault-passphrase-input').fill('Stardew💜Cozy#2026');
+    await page
+      .getByTestId('vault-passphrase-confirm-input')
+      .fill('Stardew💜Cozy#2026');
+    await page.getByTestId('vault-submit-button').click();
+    await expect(page.getByTestId('vault-success-banner')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('vault-cloud-status')).toContainText('Backup ativo');
+
+    // Switch to Restore tab -> test wrong passphrase rejection -> test right passphrase unlock
+    await page.getByTestId('vault-tab-restore').click();
+    await page.getByTestId('vault-passphrase-input').fill('WrongPhrase#000');
+    await page.getByTestId('vault-submit-button').click();
+    await expect(page.getByTestId('vault-error-banner')).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await page.getByTestId('vault-passphrase-input').fill('Stardew💜Cozy#2026');
+    await page.getByTestId('vault-submit-button').click();
+    await expect(page.getByTestId('vault-success-banner')).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.getByTestId('vault-modal-close').click();
+    await expect(page.getByTestId('e2ee-vault-modal')).toHaveCount(0);
+
     // Navigate to Clara's match to test protective media blur toggle
     await page.getByTestId('match-list-item-valkyrie').click();
     const blurToggle = page.getByTestId('toggle-media-blur').first();
@@ -182,9 +327,10 @@ test.describe('NEXUS DUO Web — SEO, Viral Card, 2o Monitor & Responsividade', 
         .getByText('Ato 1 cooperativo sem pressa agora!'),
     ).toBeVisible();
 
-    // Navigate to Profile & Central LGPD -> export JSON
+    // Navigate to Profile & Central LGPD -> verify Cofre E2EE CTA & export JSON
     await page.getByTestId('nav-rail-profile').click();
     await expect(page.getByTestId('profile-lgpd-view')).toBeVisible();
+    await expect(page.getByTestId('profile-open-vault-button')).toBeVisible();
     await page.getByTestId('lgpd-export-button').click();
     await expect(page.getByTestId('lgpd-export-preview')).toContainText(
       'NEXUS DUO Web',

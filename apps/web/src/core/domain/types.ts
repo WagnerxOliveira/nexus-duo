@@ -193,6 +193,35 @@ export interface CreateLobbyInput {
   notes: string;
 }
 
+export interface DiscoveryFilters {
+  minAge?: number;
+  maxAge?: number;
+  maxDistanceKm?: number;
+  onlyVerified?: boolean;
+  gameQuery?: string;
+  gameSlugs?: readonly string[];
+}
+
+export interface VaultBackupStatus {
+  hasCloudBackup: boolean;
+  updatedAt?: string;
+  keyVersion?: number;
+  isLocalKeyUnlocked: boolean;
+  publicKeyB64: string;
+}
+
+export interface GameSearchItem {
+  id?: number;
+  externalSource?: string;
+  externalId?: string;
+  title: string;
+  slug: string;
+  coverUrl?: string;
+  genres: readonly string[];
+  platforms: readonly string[];
+  supportsCrossplay: boolean;
+}
+
 export interface LgpdExportPayload {
   exportedAt: string;
   app: 'NEXUS DUO Web';
@@ -201,4 +230,5 @@ export interface LgpdExportPayload {
   matchesCount: number;
   activeLobbiesCount: number;
   e2eeNote: string;
+  rawServerExport?: Record<string, unknown>;
 }

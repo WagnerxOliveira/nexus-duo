@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Gamepad2,
+  KeyRound,
   Lock,
   Send,
   ShieldAlert,
@@ -30,6 +31,7 @@ interface E2EEChatViewProps {
   onSendMessage: (plaintext: string) => Promise<void>;
   onGiveBadge: (badge: GgBadgeCode) => Promise<void>;
   onBlockPeer: () => Promise<void>;
+  onOpenVault?: () => void;
 }
 
 export function E2EEChatView({
@@ -39,6 +41,7 @@ export function E2EEChatView({
   onSendMessage,
   onGiveBadge,
   onBlockPeer,
+  onOpenVault,
 }: E2EEChatViewProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -162,6 +165,19 @@ export function E2EEChatView({
             <Award className="h-3.5 w-3.5" />
             <span>GG</span>
           </button>
+
+          {onOpenVault && (
+            <button
+              type="button"
+              data-testid="chat-open-vault-button"
+              onClick={onOpenVault}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-nexus-cyber/40 bg-nexus-cyber/10 px-2.5 py-1.5 text-xs font-semibold text-nexus-cyber transition hover:bg-nexus-cyber/20"
+              title="Cofre E2EE (Sincronizar Celular <-> 2º Monitor)"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Cofre E2EE</span>
+            </button>
+          )}
 
           <button
             type="button"
