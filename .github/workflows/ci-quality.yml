@@ -22,10 +22,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Verify Design Tokens Build & Freshness
         run: |
@@ -40,6 +40,15 @@ jobs:
         run: |
           node scripts/verify-e2ee-interop.mjs
 
+      - name: Verify E2EE Vault Golden Vectors Determinism
+        run: |
+          node packages/contracts/generate_vault_vectors.mjs
+          git diff --exit-code packages/contracts/e2ee_vault_golden_vectors.json
+
+      - name: Verify Master Contracts & Vectors Synchronicity Gate
+        run: |
+          node scripts/verify_contracts_sync.mjs
+
   # -------------------------------------------------------------
   # Job 2: Supabase Migrations, RLS & Zero-Trust Audit
   # -------------------------------------------------------------
@@ -50,12 +59,12 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
-      - name: Run Static Security & RLS Audit
+      - name: Run Static Security & RLS Audit (including migration 0008)
         run: |
           node scripts/check-sql-security.mjs
 
@@ -113,10 +122,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: 'npm'
           cache-dependency-path: 'apps/web/package-lock.json'
 

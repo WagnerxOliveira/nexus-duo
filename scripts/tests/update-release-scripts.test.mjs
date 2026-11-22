@@ -16,6 +16,12 @@ import {
   parsePubspecVersion,
   validateManifestObject,
 } from '../generate-update-manifest.mjs';
+import {
+  verifyDesignTokens,
+  verifyCryptoGoldenVectors,
+  verifyVaultGoldenVectors,
+  verifyPersonNamesBlocklist,
+} from '../verify_contracts_sync.mjs';
 
 test('determineBumpType follows Conventional Commits rules', () => {
   assert.equal(determineBumpType('fix(chat): handle reconnect edge case'), 'patch');
@@ -124,4 +130,27 @@ test('extractHumanReleaseNotes handles empty noise cleanly', () => {
   ]);
   assert.equal(notes.length, 1);
   assert.ok(notes[0].includes('NEXUS DUO'));
+});
+
+test('v1.3.0+5 bump cycle from v1.2.0+4 with feat commit is strictly monotonic', () => {
+  const currentPubspec = 'name: nexus_duo\nversion: 1.2.0+4\n';
+  const { updatedContent, summary } = bumpPubspecContent(currentPubspec, {
+    commits: 'feat(vault): implement E2EE multi-device vault backup and recovery\nfeat(filters): add discovery filters',
+    existingTags: new Set(['v1.2.0']),
+  });
+
+  assert.equal(summary.previousVersion, '1.2.0');
+  assert.equal(summary.previousCode, 4);
+  assert.equal(summary.nextVersion, '1.3.0');
+  assert.equal(summary.nextCode, 5);
+  assert.equal(summary.tag, 'v1.3.0');
+  assert.equal(summary.bumpType, 'minor');
+  assert.match(updatedContent, /^version:\s*1\.3\.0\+5$/m);
+});
+
+test('contracts sync verifier functions execute and validate all golden artifacts', () => {
+  assert.doesNotThrow(() => verifyDesignTokens());
+  assert.doesNotThrow(() => verifyCryptoGoldenVectors());
+  assert.doesNotThrow(() => verifyVaultGoldenVectors());
+  assert.doesNotThrow(() => verifyPersonNamesBlocklist());
 });
