@@ -33,11 +33,15 @@ function auditSqlSyntaxAndDefiner(filePath, relativePath) {
   const content = readFileSync(filePath, 'utf8');
   const issues = [];
 
-  // Check 1: Balanced parentheses (ignoring string literals)
+  // Check 1: Balanced parentheses (ignoring comments and string literals)
   let parenDepth = 0;
-  const codeWithoutStrings = content.replace(/'(?:''|[^'])*'/g, (m) => ' '.repeat(m.length));
-  for (let i = 0; i < codeWithoutStrings.length; i++) {
-    const ch = codeWithoutStrings[i];
+  const codeWithoutCommentsOrStrings = content
+    .replace(/--.*$/gm, (m) => ' '.repeat(m.length))
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => ' '.repeat(m.length))
+    .replace(/'(?:''|[^'])*'/g, (m) => ' '.repeat(m.length));
+
+  for (let i = 0; i < codeWithoutCommentsOrStrings.length; i++) {
+    const ch = codeWithoutCommentsOrStrings[i];
     if (ch === '(') parenDepth++;
     else if (ch === ')') {
       parenDepth--;
@@ -57,8 +61,12 @@ function auditSqlSyntaxAndDefiner(filePath, relativePath) {
     });
   }
 
-  // Check 2: Check dollar quotes balance ($$ or $tag$)
-  const dollarQuoteMatches = content.match(/\$[a-zA-Z0-9_]*\$/g) || [];
+  // Check 2: Check dollar quotes balance ($$ or $tag$) - ignore comments
+  const contentWithoutComments = content
+    .replace(/--.*$/gm, (m) => ' '.repeat(m.length))
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => ' '.repeat(m.length));
+
+  const dollarQuoteMatches = contentWithoutComments.match(/\$[a-zA-Z0-9_]*\$/g) || [];
   const dollarQuoteCounts = {};
   for (const tag of dollarQuoteMatches) {
     dollarQuoteCounts[tag] = (dollarQuoteCounts[tag] || 0) + 1;
@@ -73,19 +81,19 @@ function auditSqlSyntaxAndDefiner(filePath, relativePath) {
   }
 
   // Check 3: Check for SECURITY DEFINER functions without SET search_path
-  const functionBlocks = content.split(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION/gi);
+  const functionBlocks = contentWithoutComments.split(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION/gi);
   if (functionBlocks.length > 1) {
     for (let f = 1; f < functionBlocks.length; f++) {
       const block = functionBlocks[f];
       if (/\bSECURITY\s+DEFINER\b/i.test(block)) {
-        const nameMatch = block.match(/^\s*(?:([a-zA-Z0-9_]+)\.)?([a-zA-Z0-9_]+)/);
-        const funcName = nameMatch ? nameMatch[0].trim() : `(unknown func #${f})`;
+        const nameMatch = block.match(/^\s*(?:([a-zA-Z0-9_"]+)\.)?([a-zA-Z0-9_"]+)/);
+        const funcName = nameMatch ? nameMatch[0].replace(/"/g, '').trim() : `(unknown func #${f})`;
 
         const hasSafeSearchPath = /SET\s+search_path\s*(?:=|TO)\s*([^;\n]+)/i.test(block);
         if (!hasSafeSearchPath) {
           issues.push({
             type: 'SECURITY_DEFINER_SEARCH_PATH_MISSING',
-            message: `Function "${funcName}" has SECURITY DEFINER without explicit "SET search_path = public, pg_temp" in ${relativePath}`,
+            message: `Function "${funcName}" has SECURITY DEFINER without explicit "SET search_path = public, extensions, pg_temp" in ${relativePath}`,
           });
         }
       }
@@ -195,20 +203,20 @@ function main() {
           }
         }
 
-        // Collect CREATE TABLE
-        const createTableRegex = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([a-zA-Z0-9_]+)\.)?([a-zA-Z0-9_]+)/gi;
+        // Collect CREATE TABLE (with optional schemas and quoted identifiers)
+        const createTableRegex = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([a-zA-Z0-9_"]+)\.)?([a-zA-Z0-9_"]+)/gi;
         let match;
         while ((match = createTableRegex.exec(content)) !== null) {
-          const schema = match[1] || 'public';
-          const tableName = match[2];
+          const schema = (match[1] || 'public').replace(/"/g, '');
+          const tableName = match[2].replace(/"/g, '');
           allCreatedTables.push({ schema, tableName, file: rel });
         }
 
         // Collect ALTER TABLE ... ENABLE ROW LEVEL SECURITY
-        const rlsRegex = /ALTER\s+TABLE\s+(?:ONLY\s+)?(?:([a-zA-Z0-9_]+)\.)?([a-zA-Z0-9_]+)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/gi;
+        const rlsRegex = /ALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:([a-zA-Z0-9_"]+)\.)?([a-zA-Z0-9_"]+)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/gi;
         while ((match = rlsRegex.exec(content)) !== null) {
-          const schema = match[1] || 'public';
-          const tableName = match[2];
+          const schema = (match[1] || 'public').replace(/"/g, '');
+          const tableName = match[2].replace(/"/g, '');
           allRlsEnabledTables.add(`${schema}.${tableName}`.toLowerCase());
           allRlsEnabledTables.add(tableName.toLowerCase());
         }

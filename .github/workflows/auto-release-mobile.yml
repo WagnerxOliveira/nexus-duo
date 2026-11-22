@@ -6,9 +6,19 @@ on:
     paths:
       - 'apps/mobile/**'
       - 'packages/**'
-      - 'scripts/generate-update-manifest.mjs'
-      - 'scripts/bump-mobile-version.mjs'
+      - 'scripts/**'
   workflow_dispatch:
+    inputs:
+      bump_type:
+        description: 'Force SemVer bump type (auto, patch, minor, major)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
 
 concurrency:
   group: auto-release-mobile
@@ -50,11 +60,16 @@ jobs:
           echo "Auto-release enabled for this commit on main."
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         if: steps.guard.outputs.should_release == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
+
+      - name: Verify Contracts & E2EE Vault Vectors Synchronicity
+        if: steps.guard.outputs.should_release == 'true'
+        run: |
+          node scripts/verify_contracts_sync.mjs
 
       - name: Run Release Script Tests & Security Audit
         if: steps.guard.outputs.should_release == 'true'
@@ -101,18 +116,23 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Compute & Write Next Mobile Version
         id: bump
         run: |
+          BUMP_FLAG=""
+          if [ "${{ inputs.bump_type }}" != "" ] && [ "${{ inputs.bump_type }}" != "auto" ]; then
+            BUMP_FLAG="--bump ${{ inputs.bump_type }}"
+          fi
           node scripts/bump-mobile-version.mjs \
             --pubspec apps/mobile/pubspec.yaml \
             --write \
-            --github-output "$GITHUB_OUTPUT"
+            --github-output "$GITHUB_OUTPUT" \
+            $BUMP_FLAG
 
       - name: Commit Version Bump, Create Tag & Push to Main
         run: |

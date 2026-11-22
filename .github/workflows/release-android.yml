@@ -46,6 +46,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-android-${{ inputs.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release-android:
     name: 🤖 Build Android APK & Publish GitHub Release
@@ -86,7 +90,16 @@ jobs:
           PREV_MANIFEST=$(curl -fsSL "https://github.com/${REPO}/releases/latest/download/update-manifest.json" 2>/dev/null || true)
           if [ -n "$PREV_MANIFEST" ]; then
             node -e '
-              const prev = JSON.parse(process.argv[1]);
+              let prev;
+              try {
+                prev = JSON.parse(process.argv[1]);
+              } catch {
+                console.log("Previous manifest was not valid JSON or not found; skipping comparison.");
+                process.exit(0);
+              }
+              if (!prev || typeof prev.version_code === "undefined") {
+                process.exit(0);
+              }
               const pubCode = Number(process.argv[2]);
               const pubName = process.argv[3];
               if (prev.version_name !== pubName && Number(prev.version_code) >= pubCode) {
@@ -115,10 +128,10 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Setup Node.js 22 (for Manifest & Checksum Utilities)
+      - name: Setup Node.js 24 (for Manifest & Checksum Utilities)
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Install Mobile Dependencies
         working-directory: apps/mobile
