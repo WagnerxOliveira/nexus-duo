@@ -27,6 +27,17 @@ class SanitizedAvatarImage {
   final int removedMetadataSegments;
 }
 
+/// Polymorphic encoder contract converting gallery JPEG/PNG (or oversized WebP)
+/// into EXIF-free `image/webp` bytes within the `profile-photos` bucket budget.
+abstract interface class IImageWebpTranscoder {
+  Future<Result<Uint8List>> transcodeToWebp(
+    Uint8List rawBytes, {
+    int maxBytes = AvatarPhotoSanitizer.maxProfilePhotoBytes,
+    int maxWidth = 720,
+    int maxHeight = 720,
+  });
+}
+
 /// Strips EXIF, GPS, XMP, and comment metadata on-device prior to uploading
 /// profile photos to Supabase Storage (`profile-photos` bucket).
 class AvatarPhotoSanitizer {
@@ -36,6 +47,102 @@ class AvatarPhotoSanitizer {
   static const int maxProfilePhotoBytes = 80 * 1024;
 
   final int maxUploadBytes;
+
+  /// Validates the 12-byte `RIFF....WEBP` magic header.
+  static bool isWebpBytes(Uint8List b) =>
+      b.length >= 12 &&
+      b[0] == 0x52 &&
+      b[1] == 0x49 &&
+      b[2] == 0x46 &&
+      b[3] == 0x46 &&
+      b[8] == 0x57 &&
+      b[9] == 0x45 &&
+      b[10] == 0x42 &&
+      b[11] == 0x50;
+
+  /// Strict production pipeline for the `profile-photos` Storage bucket:
+  /// guarantees the output is valid `image/webp` (`RIFF....WEBP`), has zero
+  /// EXIF/XMP chunks, and fits within [maxUploadBytes] (80 KiB by default).
+  Future<Result<SanitizedAvatarImage>> sanitizeToStrictWebp(
+    Uint8List rawBytes, {
+    IImageWebpTranscoder? transcoder,
+  }) async {
+    if (rawBytes.isEmpty) {
+      return const FailureResult<SanitizedAvatarImage>(
+        ValidationFailure('A foto selecionada está vazia.'),
+      );
+    }
+
+    // Fast path: already WebP -> strip EXIF/XMP directly if within budget.
+    if (isWebpBytes(rawBytes)) {
+      final stripped = _stripWebpMetadata(rawBytes);
+      final value = stripped.valueOrNull;
+      if (value != null && value.bytes.length <= maxUploadBytes) {
+        return stripped;
+      }
+      if (transcoder == null) {
+        return sanitize(rawBytes);
+      }
+    } else if (!_isJpeg(rawBytes) && !_isPng(rawBytes)) {
+      return const FailureResult<SanitizedAvatarImage>(
+        ValidationFailure(
+          'Formato de imagem não suportado. Use WebP, JPEG ou PNG.',
+          code: 'UNSUPPORTED_IMAGE_FORMAT',
+        ),
+      );
+    }
+
+    if (transcoder == null) {
+      return const FailureResult<SanitizedAvatarImage>(
+        ValidationFailure(
+          'Conversor WebP obrigatório indisponível: o bucket profile-photos aceita apenas image/webp.',
+          code: 'WEBP_TRANSCODER_REQUIRED',
+        ),
+      );
+    }
+
+    final encodedRes = await transcoder.transcodeToWebp(
+      rawBytes,
+      maxBytes: maxUploadBytes,
+    );
+    final encodedBytes = encodedRes.valueOrNull;
+    if (encodedBytes == null) {
+      return FailureResult<SanitizedAvatarImage>(
+        encodedRes.failureOrNull ??
+            const ValidationFailure(
+              'Falha ao converter foto para WebP.',
+              code: 'WEBP_TRANSCODE_FAILED',
+            ),
+      );
+    }
+
+    if (!isWebpBytes(encodedBytes)) {
+      return const FailureResult<SanitizedAvatarImage>(
+        ValidationFailure(
+          'Saída do conversor não é um arquivo WebP válido (RIFF....WEBP).',
+          code: 'INVALID_WEBP_OUTPUT',
+        ),
+      );
+    }
+
+    final strippedRes = _stripWebpMetadata(encodedBytes);
+    final sanitized = strippedRes.valueOrNull;
+    if (sanitized == null) return strippedRes;
+
+    if (sanitized.bytes.length > maxUploadBytes) {
+      final limitLabel = maxUploadBytes >= 1024 * 1024
+          ? '${(maxUploadBytes / (1024 * 1024)).toStringAsFixed(1)} MiB'
+          : '${(maxUploadBytes / 1024).round()} KB';
+      return FailureResult<SanitizedAvatarImage>(
+        ValidationFailure(
+          'Foto WebP excede o limite de $limitLabel após otimização.',
+          code: 'WEBP_EXCEEDS_BUDGET',
+        ),
+      );
+    }
+
+    return Success<SanitizedAvatarImage>(sanitized);
+  }
 
   Result<SanitizedAvatarImage> sanitize(Uint8List rawBytes) {
     if (rawBytes.isEmpty) {

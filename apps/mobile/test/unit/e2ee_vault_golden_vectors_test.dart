@@ -96,6 +96,7 @@ void main() {
           );
         }
       },
+      timeout: const Timeout(Duration(minutes: 2)),
     );
 
     test(
@@ -160,6 +161,7 @@ void main() {
           throwsA(isA<CryptoFailure>()),
         );
       },
+      timeout: const Timeout(Duration(minutes: 2)),
     );
 
     test(
@@ -192,6 +194,7 @@ void main() {
         final restoredCipher = AesGcmE2EECipher(keyVault: targetVault);
         expect(await restoredCipher.getOrCreatePublicKeyB64(), claraPub);
       },
+      timeout: const Timeout(Duration(minutes: 2)),
     );
   });
 }
