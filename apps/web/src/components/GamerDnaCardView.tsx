@@ -88,7 +88,9 @@ export function GamerDnaCardView({
                   {profile.gamerDna.archetype}
                 </span>
                 <h1 className="mt-2 truncate font-display text-3xl font-bold tracking-tight text-white">
-                  {profile.displayName}, {profile.age}
+                  {profile.age > 0
+                    ? `${profile.displayName}, ${profile.age}`
+                    : profile.displayName}
                 </h1>
                 <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-nexus-text-secondary">
                   <span className="nexus-tabular font-semibold text-nexus-cyber">
