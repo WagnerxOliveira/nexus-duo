@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/crypto/e2ee_cipher.dart';
@@ -10,6 +11,7 @@ import '../../../core/domain/value_objects/profile_db_normalizer.dart';
 import '../../../core/domain/value_objects/weekly_schedule_mask.dart';
 import '../../../core/errors/app_failure.dart';
 import '../../../core/media/avatar_photo_sanitizer.dart';
+import '../../../core/media/webp_image_transcoder.dart';
 import '../../chat/domain/chat_message.dart';
 import '../../discovery/domain/discovery_entities.dart';
 import '../../discovery/domain/match_scoring_strategy.dart';
@@ -389,11 +391,15 @@ class SupabaseProfileRepository implements IProfileRepository {
     AvatarPhotoSanitizer sanitizer = const AvatarPhotoSanitizer(
       maxUploadBytes: AvatarPhotoSanitizer.maxProfilePhotoBytes,
     ),
-  }) : _sanitizer = sanitizer;
+    IImageWebpTranscoder webpTranscoder =
+        const FlutterImageCompressWebpTranscoder(),
+  }) : _sanitizer = sanitizer,
+       _webpTranscoder = webpTranscoder;
 
   final SupabaseClient _client;
   final IMessageCipher _cipher;
   final AvatarPhotoSanitizer _sanitizer;
+  final IImageWebpTranscoder _webpTranscoder;
 
   @override
   Future<Result<GamerProfile>> getMyProfile() async {
@@ -639,12 +645,20 @@ class SupabaseProfileRepository implements IProfileRepository {
         );
       }
 
-      final sanitizedRes = _sanitizer.sanitize(rawBytes);
+      final sanitizedRes = await _sanitizer.sanitizeToStrictWebp(
+        rawBytes,
+        transcoder: _webpTranscoder,
+      );
       final sanitized = sanitizedRes.valueOrNull;
-      if (sanitized == null) {
+      if (sanitized == null ||
+          sanitized.format != AvatarImageFormat.webp ||
+          !AvatarPhotoSanitizer.isWebpBytes(sanitized.bytes)) {
         return FailureResult<String>(
           sanitizedRes.failureOrNull ??
-              const ValidationFailure('Falha ao sanitizar foto de perfil.'),
+              const ValidationFailure(
+                'A foto precisa ser convertida para WebP válido (<= 80 KB, sem EXIF) antes do envio.',
+                code: 'INVALID_WEBP_OUTPUT',
+              ),
         );
       }
 
@@ -653,15 +667,15 @@ class SupabaseProfileRepository implements IProfileRepository {
           .replaceAll(RegExp(r'\.[^.]+$'), '')
           .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final storagePath =
-          '$uid/${DateTime.now().millisecondsSinceEpoch}_slot${slot}_$safeStem.${sanitized.format.extension}';
+          '$uid/${DateTime.now().millisecondsSinceEpoch}_slot${slot}_$safeStem.webp';
 
       await _client.storage
           .from('profile-photos')
           .uploadBinary(
             storagePath,
             sanitized.bytes,
-            fileOptions: FileOptions(
-              contentType: sanitized.format.mimeType,
+            fileOptions: const FileOptions(
+              contentType: 'image/webp',
               upsert: true,
             ),
           );
@@ -838,11 +852,13 @@ class SupabaseDiscoveryRepository implements IDiscoveryRepository {
       );
       final candidates = rows
           .whereType<Map<String, dynamic>>()
-          .map((row) {
-            final profile = _mapProfileRow(row);
-            final breakdown = strategy.calculate(me: me, target: profile);
-            return DiscoveryCandidate(profile: profile, breakdown: breakdown);
-          })
+          .map(
+            (row) => buildDiscoveryCandidateFromSupabaseRow(
+              row: row,
+              me: me,
+              strategy: strategy,
+            ),
+          )
           .toList(growable: false);
       return Success<List<DiscoveryCandidate>>(candidates);
     } on PostgrestException catch (e) {
@@ -1043,6 +1059,40 @@ class SupabaseLobbyRepository implements ILobbyRepository {
     }
   }
 
+  Future<int?> _resolveGameId(String gameTitle) async {
+    final cleanTitle = gameTitle.trim();
+    final slug = _slugifyGameTitle(cleanTitle);
+
+    if (slug.isNotEmpty) {
+      final bySlug = await _client
+          .from('games_catalog')
+          .select('id')
+          .eq('slug', slug)
+          .maybeSingle();
+      final slugId = (bySlug?['id'] as num?)?.toInt();
+      if (slugId != null) return slugId;
+    }
+
+    if (cleanTitle.isNotEmpty) {
+      final byTitle = await _client
+          .from('games_catalog')
+          .select('id')
+          .ilike('title', cleanTitle)
+          .limit(1)
+          .maybeSingle();
+      final titleId = (byTitle?['id'] as num?)?.toInt();
+      if (titleId != null) return titleId;
+    }
+
+    final fallback = await _client
+        .from('games_catalog')
+        .select('id')
+        .order('id', ascending: true)
+        .limit(1)
+        .maybeSingle();
+    return (fallback?['id'] as num?)?.toInt();
+  }
+
   @override
   Future<Result<DuoLobby>> createLobby({
     required GamerProfile host,
@@ -1052,11 +1102,22 @@ class SupabaseLobbyRepository implements ILobbyRepository {
     required String notes,
   }) async {
     try {
+      final gameId = await _resolveGameId(gameTitle);
+      if (gameId == null) {
+        return FailureResult<DuoLobby>(
+          ValidationFailure(
+            'Não foi possível localizar "$gameTitle" no catálogo de jogos para abrir a lobby.',
+            code: 'GAME_NOT_FOUND',
+          ),
+        );
+      }
+
       final expires = DateTime.now().toUtc().add(const Duration(hours: 2));
       final inserted = await _client
           .from('duo_lobbies')
           .insert(<String, dynamic>{
             'host_id': host.id,
+            'game_id': gameId,
             'mode': mode.name,
             'voice_pref': switch (voicePreference) {
               VoicePreference.discord => 'discord',
@@ -1316,6 +1377,173 @@ ChatMessageType _parseMessageType(String? raw) {
   };
 }
 
+String _slugifyGameTitle(String raw) {
+  return raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[áàâãä]'), 'a')
+      .replaceAll(RegExp(r'[éèêë]'), 'e')
+      .replaceAll(RegExp(r'[íìîï]'), 'i')
+      .replaceAll(RegExp(r'[óòôõö]'), 'o')
+      .replaceAll(RegExp(r'[úùûü]'), 'u')
+      .replaceAll('ç', 'c')
+      .replaceAll("'", '')
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+}
+
+GamerPlatform _parseGamerPlatform(String raw) {
+  return switch (raw.trim().toLowerCase()) {
+    'ps5' || 'ps4' || 'playstation' => GamerPlatform.ps5,
+    'xbox' => GamerPlatform.xbox,
+    'switch' || 'nintendo' => GamerPlatform.switchConsole,
+    'mobile' || 'android' || 'ios' => GamerPlatform.mobile,
+    _ => GamerPlatform.pc,
+  };
+}
+
+/// Maps Postgres `public.badge_code` SQL enum strings to [GgBadgeCode].
+GgBadgeCode? parseDbBadgeCode(String? raw) {
+  if (raw == null) return null;
+  return switch (raw.trim().toLowerCase()) {
+    'good_comms' || 'greatcomms' => GgBadgeCode.greatComms,
+    'zero_tilt' || 'zerotilt' => GgBadgeCode.zeroTilt,
+    'squad_partner' || 'squadpartner' => GgBadgeCode.squadPartner,
+    'great_vibe' || 'greatvibe' => GgBadgeCode.greatVibe,
+    'respectful' => GgBadgeCode.respectful,
+    _ => null,
+  };
+}
+
+List<UserGameEntry> _parseGamesJson(dynamic raw) {
+  if (raw is! List<dynamic>) return const <UserGameEntry>[];
+  final result = <UserGameEntry>[];
+  var order = 1;
+  for (final item in raw) {
+    if (item is! Map<dynamic, dynamic>) continue;
+    final title = (item['title'] as String?)?.trim() ?? '';
+    if (title.isEmpty) continue;
+    final slug = (item['slug'] as String?)?.trim().isNotEmpty == true
+        ? (item['slug'] as String).trim()
+        : _slugifyGameTitle(title);
+    final rawPlatforms = <GamerPlatform>{};
+    if (item['platforms'] is List<dynamic>) {
+      for (final p in item['platforms'] as List<dynamic>) {
+        rawPlatforms.add(_parseGamerPlatform(p.toString()));
+      }
+    } else if (item['platform'] is String &&
+        (item['platform'] as String).trim().isNotEmpty) {
+      rawPlatforms.add(_parseGamerPlatform(item['platform'] as String));
+    }
+    if (rawPlatforms.isEmpty) {
+      rawPlatforms.add(GamerPlatform.pc);
+    }
+    final genres = (item['genres'] as List<dynamic>? ?? const <dynamic>[])
+        .map((e) => e.toString())
+        .where((e) => e.trim().isNotEmpty)
+        .toList(growable: false);
+    result.add(
+      UserGameEntry(
+        gameId: ((item['game_id'] ?? item['id']) as num?)?.toInt() ?? order,
+        title: title,
+        slug: slug.isEmpty ? 'game-$order' : slug,
+        genres: genres,
+        platforms: rawPlatforms.toList(growable: false),
+        supportsCrossplay: (item['supports_crossplay'] as bool?) ?? false,
+        priorityOrder: (item['priority_order'] as num?)?.toInt() ?? order,
+        rankLabel: item['rank_label'] as String?,
+        isRankOcrVerified: (item['is_rank_ocr_verified'] as bool?) ?? false,
+        verifiedGamertag: item['verified_gamertag'] as String?,
+        hoursPlayed: (item['hours_played'] as num?)?.toInt() ?? 0,
+      ),
+    );
+    order++;
+  }
+  return List<UserGameEntry>.unmodifiable(result);
+}
+
+List<GgBadgeCode> _parseBadgesJson(dynamic raw) {
+  if (raw is! List<dynamic>) return const <GgBadgeCode>[];
+  final seen = <GgBadgeCode>{};
+  final badges = <GgBadgeCode>[];
+  for (final item in raw) {
+    String? rawCode;
+    if (item is String) {
+      rawCode = item;
+    } else if (item is Map<dynamic, dynamic>) {
+      rawCode = (item['badge_code'] ?? item['code'])?.toString();
+    }
+    final parsed = parseDbBadgeCode(rawCode);
+    if (parsed != null && seen.add(parsed)) {
+      badges.add(parsed);
+    }
+  }
+  return List<GgBadgeCode>.unmodifiable(badges);
+}
+
+List<String> _parsePhotosJson(dynamic raw) {
+  if (raw is! List<dynamic>) return const <String>[];
+  final paths = <String>[];
+  for (final item in raw) {
+    if (item is String && item.trim().isNotEmpty) {
+      paths.add(item.trim());
+    } else if (item is Map<dynamic, dynamic>) {
+      final path = item['storage_path']?.toString().trim();
+      if (path != null && path.isNotEmpty) {
+        paths.add(path);
+      }
+    }
+  }
+  return List<String>.unmodifiable(paths);
+}
+
+/// Maps a Supabase profile / RPC row (`get_discovery_deck`, `get_my_matches_with_peers`,
+/// or `profiles`) into [GamerProfile], hydrating `shared_games`/`games`,
+/// `badges`/`gg_badges`, and `photos`.
+@visibleForTesting
+GamerProfile mapSupabaseProfileRow(Map<String, dynamic> row) =>
+    _mapProfileRow(row);
+
+/// Builds a [DiscoveryCandidate] from a `get_discovery_deck` RPC row,
+/// preserving the server-computed `compatibility_score` and `shared_games` when present.
+@visibleForTesting
+DiscoveryCandidate buildDiscoveryCandidateFromSupabaseRow({
+  required Map<String, dynamic> row,
+  required GamerProfile me,
+  required IMatchScoringStrategy strategy,
+}) {
+  final profile = _mapProfileRow(row);
+  final computed = strategy.calculate(me: me, target: profile);
+  final serverScore = (row['compatibility_score'] as num?)?.toInt();
+  final serverSharedGames = _parseGamesJson(
+    row['shared_games'],
+  ).map((g) => g.title).toList(growable: false);
+
+  final effectiveScore = serverScore != null
+      ? serverScore.clamp(0, 100)
+      : computed.totalScorePercent;
+  final effectiveCommonGames = serverSharedGames.isNotEmpty
+      ? serverSharedGames
+      : computed.commonGames;
+
+  final breakdown = MatchScoreBreakdown(
+    totalScorePercent: effectiveScore,
+    rawTotalScore: serverScore != null
+        ? (effectiveScore / 100.0).clamp(0.0, 1.0)
+        : computed.rawTotalScore,
+    rankScore: computed.rankScore,
+    gamesScore: computed.gamesScore,
+    scheduleScore: computed.scheduleScore,
+    dnaScore: computed.dnaScore,
+    proximityScore: computed.proximityScore,
+    commonGames: effectiveCommonGames,
+    commonHoursPerWeek: computed.commonHoursPerWeek,
+    longestContinuousWindowHours: computed.longestContinuousWindowHours,
+    strategyName: computed.strategyName,
+  );
+  return DiscoveryCandidate(profile: profile, breakdown: breakdown);
+}
+
 GamerProfile _mapProfileRow(Map<String, dynamic> row) {
   final ageYears = (row['age_years'] as num?)?.toInt();
   final birthRaw = row['birth_date'] as String?;
@@ -1336,6 +1564,11 @@ GamerProfile _mapProfileRow(Map<String, dynamic> row) {
       WeeklyScheduleMask.empty();
   final dnaMap =
       (row['gamer_dna'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+
+  final games = _parseGamesJson(row['shared_games'] ?? row['games']);
+  final badges = _parseBadgesJson(row['badges'] ?? row['gg_badges']);
+  final photos = _parsePhotosJson(row['photos']);
+  final derivedPlatforms = games.expand((g) => g.platforms).toSet().toList();
 
   return GamerProfile(
     id: ((row['id'] ?? row['profile_id']) as String),
@@ -1360,13 +1593,16 @@ GamerProfile _mapProfileRow(Map<String, dynamic> row) {
       archetypeTitle: (dnaMap['archetype'] as String?) ?? 'Tático Tranquilo',
     ),
     scheduleMask: scheduleMask,
-    games: const <UserGameEntry>[],
-    platforms: const <GamerPlatform>[GamerPlatform.pc],
-    ggBadges: const <GgBadgeCode>[],
+    games: games,
+    platforms: derivedPlatforms.isEmpty
+        ? const <GamerPlatform>[GamerPlatform.pc]
+        : List<GamerPlatform>.unmodifiable(derivedPlatforms),
+    ggBadges: badges,
     isLivenessVerified: (row['is_liveness_verified'] as bool?) ?? false,
     e2eePublicKeyB64: (row['e2ee_public_key'] as String?) ?? '',
     discordHandle: row['discord_handle'] as String?,
     steamId: row['steam_id'] as String?,
+    photoPaths: photos,
     onlyVerifiedFilter: (row['only_verified_filter'] as bool?) ?? false,
     receiverFirstMode: (row['women_or_receiver_first'] as bool?) ?? false,
   );
