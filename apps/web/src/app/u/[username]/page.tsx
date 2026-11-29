@@ -8,6 +8,7 @@ import {
   DEMO_PROFILES,
   findDemoProfileByUsername,
 } from '@/core/data/demoSeed';
+import { mapPublicGamerCardRow } from '@/core/data/publicGamerCardMapper';
 import { HybridGamerScoringStrategy } from '@/core/algo/matchScoring';
 import { getSupabaseServerClient } from '@/core/supabase/server';
 import type { GamerProfile } from '@/core/domain/types';
@@ -30,25 +31,12 @@ async function resolvePublicProfile(username: string): Promise<GamerProfile | nu
   }
 
   const normalized = decodeURIComponent(username).trim().replace(/^@/, '').toLowerCase();
-  const { data } = await supabase
-    .from('profiles')
-    .select('id, username, display_name, bio, city_label, is_liveness_verified, discord_handle, e2ee_public_key')
-    .ilike('username', normalized)
-    .maybeSingle();
+  const { data: rpcData } = await supabase.rpc('get_public_gamer_card', {
+    p_username: normalized,
+  });
 
-  if (!data) return null;
-
-  return {
-    ...DEMO_PROFILES[0]!,
-    id: String(data.id),
-    username: String(data.username),
-    displayName: String(data.display_name ?? data.username),
-    bio: String(data.bio ?? 'Jogador verificado no NEXUS DUO.'),
-    cityLabel: String(data.city_label ?? 'Brasil'),
-    isLivenessVerified: Boolean(data.is_liveness_verified),
-    discordHandle: String(data.discord_handle ?? ''),
-    e2eePublicKeyB64: String(data.e2ee_public_key ?? DEMO_PROFILES[0]!.e2eePublicKeyB64),
-  };
+  const row = (Array.isArray(rpcData) ? rpcData[0] : rpcData) as Record<string, unknown> | null;
+  return mapPublicGamerCardRow(row);
 }
 
 export async function generateMetadata({

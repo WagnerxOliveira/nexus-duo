@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../../../core/crypto/e2ee_vault_backup_cipher.dart';
 import '../../../core/errors/app_failure.dart';
 import '../../chat/domain/chat_message.dart';
 import '../../discovery/domain/discovery_entities.dart';
@@ -107,8 +108,20 @@ abstract interface class IProfileRepository {
   Future<Result<String>> uploadSanitizedAvatar({
     required Uint8List rawBytes,
     required String fileName,
-    int position = 0,
+    int position = 1,
     bool isPrimary = true,
+  });
+  Future<Result<void>> saveEncryptedKeyBackup(EncryptedKeyBackupPayload backup);
+  Future<Result<EncryptedKeyBackupPayload?>> restoreEncryptedKeyBackup();
+  Future<Result<String>> updateFuzzedLocation({
+    required double latitude,
+    required double longitude,
+    required String cityLabel,
+  });
+  Future<Result<void>> saveVerifiedGameRank({
+    required String gameTitle,
+    required String rankLabel,
+    required String gamertag,
   });
 }
 
@@ -116,6 +129,7 @@ abstract interface class IDiscoveryRepository {
   Future<Result<List<DiscoveryCandidate>>> fetchDailyLootDrop({
     required GamerProfile me,
     required IMatchScoringStrategy strategy,
+    DiscoveryFilters filters = const DiscoveryFilters(),
   });
 
   Future<Result<DuoMatch?>> submitSwipe({
@@ -145,6 +159,11 @@ abstract interface class ILobbyRepository {
     required LobbyMode mode,
     required VoicePreference voicePreference,
     required String notes,
+  });
+
+  Stream<List<DuoLobby>> watchActiveLobbies({
+    String? gameFilter,
+    LobbyMode? modeFilter,
   });
 }
 

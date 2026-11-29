@@ -79,6 +79,12 @@ export default function LandingPage() {
           </nav>
 
           <div className="flex items-center gap-2.5">
+            <Link
+              href="/auth/login"
+              className="hidden items-center gap-1.5 rounded-xl border border-white/10 bg-nexus-surface px-3.5 py-2 text-xs font-semibold text-nexus-text-secondary transition hover:border-nexus-cyber/50 hover:text-white md:inline-flex"
+            >
+              Entrar
+            </Link>
             <a
               href={APK_RELEASE_URL}
               target="_blank"
@@ -354,6 +360,15 @@ export default function LandingPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-nexus-text-secondary">
+            <Link href="/auth/login" className="hover:text-white">
+              Entrar
+            </Link>
+            <Link href="/auth/register" className="hover:text-white">
+              Criar Conta
+            </Link>
+            <Link href="/legal" className="hover:text-white">
+              Termos & LGPD
+            </Link>
             <Link href="/app" className="hover:text-white">
               Web App (/app)
             </Link>

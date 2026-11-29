@@ -1,14 +1,17 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/crypto/e2ee_cipher.dart';
+import '../../../core/crypto/e2ee_vault_backup_cipher.dart';
 import '../../../core/domain/value_objects/gamer_age.dart';
 import '../../../core/domain/value_objects/profile_db_normalizer.dart';
 import '../../../core/domain/value_objects/weekly_schedule_mask.dart';
 import '../../../core/errors/app_failure.dart';
 import '../../../core/media/avatar_photo_sanitizer.dart';
+import '../../../core/media/webp_image_transcoder.dart';
 import '../../chat/domain/chat_message.dart';
 import '../../discovery/domain/discovery_entities.dart';
 import '../../discovery/domain/match_scoring_strategy.dart';
@@ -385,12 +388,18 @@ class SupabaseProfileRepository implements IProfileRepository {
   SupabaseProfileRepository(
     this._client,
     this._cipher, {
-    AvatarPhotoSanitizer sanitizer = const AvatarPhotoSanitizer(),
-  }) : _sanitizer = sanitizer;
+    AvatarPhotoSanitizer sanitizer = const AvatarPhotoSanitizer(
+      maxUploadBytes: AvatarPhotoSanitizer.maxProfilePhotoBytes,
+    ),
+    IImageWebpTranscoder webpTranscoder =
+        const FlutterImageCompressWebpTranscoder(),
+  }) : _sanitizer = sanitizer,
+       _webpTranscoder = webpTranscoder;
 
   final SupabaseClient _client;
   final IMessageCipher _cipher;
   final AvatarPhotoSanitizer _sanitizer;
+  final IImageWebpTranscoder _webpTranscoder;
 
   @override
   Future<Result<GamerProfile>> getMyProfile() async {
@@ -481,27 +490,40 @@ class SupabaseProfileRepository implements IProfileRepository {
 
   @override
   Future<Result<List<UserGameEntry>>> searchGamesCatalog(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.length >= 2) {
+      try {
+        final edgeRes = await _client.functions.invoke(
+          'game-search',
+          body: <String, dynamic>{'q': trimmed, 'limit': 20},
+        );
+        final payload = edgeRes.data is Map<String, dynamic>
+            ? edgeRes.data as Map<String, dynamic>
+            : edgeRes.data is Map
+            ? Map<String, dynamic>.from(edgeRes.data as Map)
+            : const <String, dynamic>{};
+        final rawResults = payload['results'];
+        if (rawResults is List && rawResults.isNotEmpty) {
+          final games = rawResults
+              .whereType<Map<dynamic, dynamic>>()
+              .map(_mapGameCatalogRow)
+              .toList(growable: false);
+          return Success<List<UserGameEntry>>(games);
+        }
+      } catch (_) {
+        // Fallback transparently to local Postgres games_catalog query.
+      }
+    }
+
     try {
       final rows = await _client
           .from('games_catalog')
           .select('id, title, slug, genres, platforms, supports_crossplay')
-          .ilike('title', '%${query.trim()}%')
+          .ilike('title', '%$trimmed%')
           .limit(20);
       final games = (rows as List<dynamic>)
-          .whereType<Map<String, dynamic>>()
-          .map(
-            (r) => UserGameEntry(
-              gameId: (r['id'] as num).toInt(),
-              title: r['title'] as String,
-              slug: r['slug'] as String,
-              genres: (r['genres'] as List<dynamic>? ?? const <dynamic>[])
-                  .map((e) => e.toString())
-                  .toList(),
-              platforms: const <GamerPlatform>[GamerPlatform.pc],
-              supportsCrossplay: (r['supports_crossplay'] as bool?) ?? false,
-              priorityOrder: 1,
-            ),
-          )
+          .whereType<Map<dynamic, dynamic>>()
+          .map(_mapGameCatalogRow)
           .toList(growable: false);
       return Success<List<UserGameEntry>>(games);
     } catch (e) {
@@ -509,6 +531,37 @@ class SupabaseProfileRepository implements IProfileRepository {
         NetworkFailure('Erro ao buscar catálogo de jogos: $e'),
       );
     }
+  }
+
+  UserGameEntry _mapGameCatalogRow(Map<dynamic, dynamic> r) {
+    final rawPlatforms = (r['platforms'] as List<dynamic>? ?? const <dynamic>[])
+        .map((e) => e.toString().toLowerCase())
+        .toList();
+    final mappedPlatforms = rawPlatforms
+        .map(
+          (p) => switch (p) {
+            'ps5' || 'ps4' => GamerPlatform.ps5,
+            'xbox' => GamerPlatform.xbox,
+            'switch' => GamerPlatform.switchConsole,
+            'mobile' => GamerPlatform.mobile,
+            _ => GamerPlatform.pc,
+          },
+        )
+        .toSet()
+        .toList(growable: false);
+    return UserGameEntry(
+      gameId: (r['id'] as num?)?.toInt() ?? 0,
+      title: (r['title'] as String?) ?? 'Jogo',
+      slug: (r['slug'] as String?) ?? 'game',
+      genres: (r['genres'] as List<dynamic>? ?? const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      platforms: mappedPlatforms.isEmpty
+          ? const <GamerPlatform>[GamerPlatform.pc]
+          : mappedPlatforms,
+      supportsCrossplay: (r['supports_crossplay'] as bool?) ?? false,
+      priorityOrder: 1,
+    );
   }
 
   @override
@@ -524,12 +577,21 @@ class SupabaseProfileRepository implements IProfileRepository {
           AuthFailure('Usuário não autenticado.'),
         );
       }
-      await _client.from('user_badges').insert(<String, dynamic>{
-        'recipient_id': recipientId,
-        'giver_id': uid,
-        'match_id': matchId,
-        'badge_code': badge.name,
-      });
+      final dbBadgeCode = switch (badge) {
+        GgBadgeCode.greatComms => 'good_comms',
+        GgBadgeCode.zeroTilt => 'zero_tilt',
+        GgBadgeCode.squadPartner => 'squad_partner',
+        GgBadgeCode.greatVibe => 'great_vibe',
+        GgBadgeCode.respectful => 'respectful',
+      };
+      await _client.rpc<Map<String, dynamic>>(
+        'give_gg_badge',
+        params: <String, dynamic>{
+          'p_recipient_id': recipientId,
+          'p_match_id': matchId,
+          'p_badge': dbBadgeCode,
+        },
+      );
       return const Success<void>(null);
     } on PostgrestException catch (e) {
       return FailureResult<void>(RlsPermissionFailure(e.message));
@@ -572,7 +634,7 @@ class SupabaseProfileRepository implements IProfileRepository {
   Future<Result<String>> uploadSanitizedAvatar({
     required Uint8List rawBytes,
     required String fileName,
-    int position = 0,
+    int position = 1,
     bool isPrimary = true,
   }) async {
     try {
@@ -583,38 +645,47 @@ class SupabaseProfileRepository implements IProfileRepository {
         );
       }
 
-      final sanitizedRes = _sanitizer.sanitize(rawBytes);
+      final sanitizedRes = await _sanitizer.sanitizeToStrictWebp(
+        rawBytes,
+        transcoder: _webpTranscoder,
+      );
       final sanitized = sanitizedRes.valueOrNull;
-      if (sanitized == null) {
+      if (sanitized == null ||
+          sanitized.format != AvatarImageFormat.webp ||
+          !AvatarPhotoSanitizer.isWebpBytes(sanitized.bytes)) {
         return FailureResult<String>(
           sanitizedRes.failureOrNull ??
-              const ValidationFailure('Falha ao sanitizar foto de perfil.'),
+              const ValidationFailure(
+                'A foto precisa ser convertida para WebP válido (<= 80 KB, sem EXIF) antes do envio.',
+                code: 'INVALID_WEBP_OUTPUT',
+              ),
         );
       }
 
+      final slot = position.clamp(1, 4);
       final safeStem = fileName
           .replaceAll(RegExp(r'\.[^.]+$'), '')
           .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final storagePath =
-          '$uid/${DateTime.now().millisecondsSinceEpoch}_$safeStem.${sanitized.format.extension}';
+          '$uid/${DateTime.now().millisecondsSinceEpoch}_slot${slot}_$safeStem.webp';
 
       await _client.storage
-          .from('avatars')
+          .from('profile-photos')
           .uploadBinary(
             storagePath,
             sanitized.bytes,
-            fileOptions: FileOptions(
-              contentType: sanitized.format.mimeType,
+            fileOptions: const FileOptions(
+              contentType: 'image/webp',
               upsert: true,
             ),
           );
 
-      await _client.from('profile_photos').insert(<String, dynamic>{
+      await _client.from('profile_photos').upsert(<String, dynamic>{
         'user_id': uid,
         'storage_path': storagePath,
-        'position': position,
-        'is_primary': isPrimary,
-      });
+        'position': slot,
+        'is_primary': isPrimary || slot == 1,
+      }, onConflict: 'user_id,position');
 
       return Success<String>(storagePath);
     } on StorageException catch (e) {
@@ -625,7 +696,134 @@ class SupabaseProfileRepository implements IProfileRepository {
       );
     } catch (e) {
       return FailureResult<String>(
-        NetworkFailure('Erro ao enviar avatar sanitizado: $e'),
+        NetworkFailure('Erro ao enviar foto sanitizada: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> saveEncryptedKeyBackup(
+    EncryptedKeyBackupPayload backup,
+  ) async {
+    try {
+      final uid = _client.auth.currentUser?.id;
+      if (uid == null) {
+        return const FailureResult<void>(
+          AuthFailure('Faça login para salvar seu Cofre E2EE na nuvem.'),
+        );
+      }
+      await _client.rpc<Map<String, dynamic>>(
+        'upsert_my_key_backup',
+        params: <String, dynamic>{
+          'p_encrypted_private_key_b64': backup.encryptedPrivateKeyB64,
+          'p_salt_b64': backup.saltB64,
+          'p_nonce_b64': backup.nonceB64,
+          'p_kdf_params': backup.kdfParams,
+          'p_key_version': backup.keyVersion,
+        },
+      );
+      return const Success<void>(null);
+    } on PostgrestException catch (e) {
+      return FailureResult<void>(RlsPermissionFailure(e.message, code: e.code));
+    } catch (e) {
+      return FailureResult<void>(
+        NetworkFailure('Erro ao salvar backup do Cofre E2EE: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<EncryptedKeyBackupPayload?>> restoreEncryptedKeyBackup() async {
+    try {
+      final uid = _client.auth.currentUser?.id;
+      if (uid == null) {
+        return const FailureResult<EncryptedKeyBackupPayload?>(
+          AuthFailure('Faça login para restaurar seu Cofre E2EE.'),
+        );
+      }
+      final rows = await _client.rpc<List<dynamic>>('get_my_key_backup');
+      final first = rows.whereType<Map<String, dynamic>>().firstOrNull;
+      if (first == null) {
+        return const Success<EncryptedKeyBackupPayload?>(null);
+      }
+      return Success<EncryptedKeyBackupPayload?>(
+        EncryptedKeyBackupPayload.fromDbRecord(first),
+      );
+    } on PostgrestException catch (e) {
+      return FailureResult<EncryptedKeyBackupPayload?>(
+        RlsPermissionFailure(e.message, code: e.code),
+      );
+    } catch (e) {
+      return FailureResult<EncryptedKeyBackupPayload?>(
+        NetworkFailure('Erro ao buscar backup do Cofre E2EE: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<String>> updateFuzzedLocation({
+    required double latitude,
+    required double longitude,
+    required String cityLabel,
+  }) async {
+    try {
+      final res = await _client.rpc<Map<String, dynamic>>(
+        'update_fuzzed_location',
+        params: <String, dynamic>{
+          'p_lat': latitude,
+          'p_lng': longitude,
+          'p_city_label': cityLabel.trim(),
+        },
+      );
+      final updatedCity = (res['city_label'] as String?) ?? cityLabel.trim();
+      return Success<String>(updatedCity);
+    } on PostgrestException catch (e) {
+      return FailureResult<String>(
+        RlsPermissionFailure(e.message, code: e.code),
+      );
+    } catch (e) {
+      return FailureResult<String>(
+        NetworkFailure('Erro ao atualizar localização segura: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> saveVerifiedGameRank({
+    required String gameTitle,
+    required String rankLabel,
+    required String gamertag,
+  }) async {
+    try {
+      final uid = _client.auth.currentUser?.id;
+      if (uid == null) {
+        return const FailureResult<void>(
+          AuthFailure('Faça login para salvar o rank verificado.'),
+        );
+      }
+      final catalogRow = await _client
+          .from('games_catalog')
+          .select('id')
+          .ilike('title', gameTitle.trim())
+          .maybeSingle();
+      if (catalogRow == null) {
+        return const Success<void>(null);
+      }
+      await _client.from('user_games').upsert(<String, dynamic>{
+        'user_id': uid,
+        'game_id': (catalogRow['id'] as num).toInt(),
+        'platform': 'pc',
+        'rank_label': rankLabel.trim(),
+        'verified_gamertag': gamertag.trim(),
+        'is_rank_ocr_verified': true,
+        'priority_order': 1,
+      }, onConflict: 'user_id,game_id');
+      return const Success<void>(null);
+    } on PostgrestException catch (e) {
+      return FailureResult<void>(RlsPermissionFailure(e.message, code: e.code));
+    } catch (e) {
+      return FailureResult<void>(
+        NetworkFailure('Erro ao persistir rank OCR verificado: $e'),
       );
     }
   }
@@ -642,19 +840,25 @@ class SupabaseDiscoveryRepository implements IDiscoveryRepository {
   Future<Result<List<DiscoveryCandidate>>> fetchDailyLootDrop({
     required GamerProfile me,
     required IMatchScoringStrategy strategy,
+    DiscoveryFilters filters = const DiscoveryFilters(),
   }) async {
     try {
       final rows = await _client.rpc<List<dynamic>>(
         'get_discovery_deck',
-        params: <String, dynamic>{'p_limit': 20},
+        params: filters.toRpcParams(
+          limit: 20,
+          profileOnlyVerified: me.onlyVerifiedFilter,
+        ),
       );
       final candidates = rows
           .whereType<Map<String, dynamic>>()
-          .map((row) {
-            final profile = _mapProfileRow(row);
-            final breakdown = strategy.calculate(me: me, target: profile);
-            return DiscoveryCandidate(profile: profile, breakdown: breakdown);
-          })
+          .map(
+            (row) => buildDiscoveryCandidateFromSupabaseRow(
+              row: row,
+              me: me,
+              strategy: strategy,
+            ),
+          )
           .toList(growable: false);
       return Success<List<DiscoveryCandidate>>(candidates);
     } on PostgrestException catch (e) {
@@ -728,44 +932,29 @@ class SupabaseDiscoveryRepository implements IDiscoveryRepository {
           AuthFailure('Não autenticado.'),
         );
       }
-      final rows = await _client
-          .from('matches')
-          .select(
-            'id, user_a, user_b, compatibility_score, icebreaker_prompts, is_active, created_at',
-          )
-          .eq('is_active', true)
-          .order('created_at', ascending: false);
-
-      final matches = <DuoMatch>[];
-      for (final raw
-          in (rows as List<dynamic>).whereType<Map<String, dynamic>>()) {
-        final peerId = raw['user_a'] == uid
-            ? raw['user_b'] as String
-            : raw['user_a'] as String;
-        final peerRow = await _client
-            .from('profiles')
-            .select(
-              'id, username, display_name, birth_date, gender, interested_in, bio, gamer_dna, schedule_mask, city_label, is_liveness_verified, e2ee_public_key, discord_handle, steam_id',
-            )
-            .eq('id', peerId)
-            .maybeSingle();
-        if (peerRow == null) continue;
-        matches.add(
-          DuoMatch(
-            id: raw['id'] as String,
-            peer: _mapProfileRow(peerRow),
-            compatibilityScore:
-                (raw['compatibility_score'] as num?)?.toInt() ?? 85,
-            commonHoursPerWeek: 6,
-            icebreakerPrompts: AvatarPhotoSanitizer.extractIcebreakerPrompts(
-              raw['icebreaker_prompts'],
+      final rows = await _client.rpc<List<dynamic>>(
+        'get_my_matches_with_peers',
+      );
+      final matches = rows
+          .whereType<Map<String, dynamic>>()
+          .map(
+            (raw) => DuoMatch(
+              id: (raw['match_id'] ?? raw['id']).toString(),
+              peer: _mapProfileRow(raw),
+              compatibilityScore:
+                  (raw['compatibility_score'] as num?)?.toInt() ?? 85,
+              commonHoursPerWeek: 6,
+              icebreakerPrompts: AvatarPhotoSanitizer.extractIcebreakerPrompts(
+                raw['icebreaker_prompts'],
+              ),
+              createdAt:
+                  DateTime.tryParse(
+                    (raw['matched_at'] ?? raw['created_at']) as String? ?? '',
+                  ) ??
+                  DateTime.now(),
             ),
-            createdAt:
-                DateTime.tryParse(raw['created_at'] as String? ?? '') ??
-                DateTime.now(),
-          ),
-        );
-      }
+          )
+          .toList(growable: false);
       return Success<List<DuoMatch>>(matches);
     } catch (e) {
       return FailureResult<List<DuoMatch>>(
@@ -814,32 +1003,51 @@ class SupabaseLobbyRepository implements ILobbyRepository {
     LobbyMode? modeFilter,
   }) async {
     try {
-      final rows = await _client
-          .from('duo_lobbies')
-          .select('id, host_id, mode, voice_pref, notes, expires_at')
-          .gt('expires_at', DateTime.now().toUtc().toIso8601String())
-          .order('expires_at', ascending: true)
-          .limit(30);
-      final list = (rows as List<dynamic>)
+      final gameSlug =
+          (gameFilter == null || gameFilter.isEmpty || gameFilter == 'Todos')
+          ? null
+          : gameFilter
+                .trim()
+                .toLowerCase()
+                .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+                .replaceAll(RegExp(r'^-+|-+$'), '');
+      final rows = await _client.rpc<List<dynamic>>(
+        'get_active_lobbies_filtered',
+        params: <String, dynamic>{
+          'p_game_slug': gameSlug,
+          'p_mode': modeFilter?.name,
+        },
+      );
+      final list = rows
           .whereType<Map<String, dynamic>>()
           .map(
             (r) => DuoLobby(
-              id: r['id'] as String,
-              hostId: r['host_id'] as String,
-              hostDisplayName: 'Player Online',
-              hostUsername: 'duo_host',
-              hostVerified: true,
-              gameTitle: gameFilter ?? 'Valorant',
+              id: (r['lobby_id'] ?? r['id']).toString(),
+              hostId: r['host_id'].toString(),
+              hostDisplayName:
+                  (r['host_display_name'] as String?) ?? 'Player Online',
+              hostUsername: (r['host_username'] as String?) ?? 'duo_host',
+              hostVerified: (r['host_is_liveness_verified'] as bool?) ?? false,
+              gameTitle:
+                  (r['game_title'] as String?) ?? gameFilter ?? 'Valorant',
               mode: LobbyMode.values.firstWhere(
                 (m) => m.name == r['mode'],
                 orElse: () => LobbyMode.casual,
               ),
-              voicePreference: VoicePreference.discord,
+              voicePreference: switch (r['voice_pref']) {
+                'in_game' => VoicePreference.inGame,
+                'text_only' => VoicePreference.textOnly,
+                _ => VoicePreference.discord,
+              },
               notes: (r['notes'] as String?) ?? '',
               expiresAt:
                   DateTime.tryParse(r['expires_at'] as String? ?? '') ??
                   DateTime.now().add(const Duration(hours: 2)),
-              compatibilityScore: 90,
+              compatibilityScore:
+                  (((r['schedule_overlap_score'] as num?)?.toDouble() ?? 0.85) *
+                          100)
+                      .round()
+                      .clamp(50, 100),
             ),
           )
           .toList(growable: false);
@@ -851,6 +1059,40 @@ class SupabaseLobbyRepository implements ILobbyRepository {
     }
   }
 
+  Future<int?> _resolveGameId(String gameTitle) async {
+    final cleanTitle = gameTitle.trim();
+    final slug = _slugifyGameTitle(cleanTitle);
+
+    if (slug.isNotEmpty) {
+      final bySlug = await _client
+          .from('games_catalog')
+          .select('id')
+          .eq('slug', slug)
+          .maybeSingle();
+      final slugId = (bySlug?['id'] as num?)?.toInt();
+      if (slugId != null) return slugId;
+    }
+
+    if (cleanTitle.isNotEmpty) {
+      final byTitle = await _client
+          .from('games_catalog')
+          .select('id')
+          .ilike('title', cleanTitle)
+          .limit(1)
+          .maybeSingle();
+      final titleId = (byTitle?['id'] as num?)?.toInt();
+      if (titleId != null) return titleId;
+    }
+
+    final fallback = await _client
+        .from('games_catalog')
+        .select('id')
+        .order('id', ascending: true)
+        .limit(1)
+        .maybeSingle();
+    return (fallback?['id'] as num?)?.toInt();
+  }
+
   @override
   Future<Result<DuoLobby>> createLobby({
     required GamerProfile host,
@@ -860,11 +1102,22 @@ class SupabaseLobbyRepository implements ILobbyRepository {
     required String notes,
   }) async {
     try {
+      final gameId = await _resolveGameId(gameTitle);
+      if (gameId == null) {
+        return FailureResult<DuoLobby>(
+          ValidationFailure(
+            'Não foi possível localizar "$gameTitle" no catálogo de jogos para abrir a lobby.',
+            code: 'GAME_NOT_FOUND',
+          ),
+        );
+      }
+
       final expires = DateTime.now().toUtc().add(const Duration(hours: 2));
       final inserted = await _client
           .from('duo_lobbies')
           .insert(<String, dynamic>{
             'host_id': host.id,
+            'game_id': gameId,
             'mode': mode.name,
             'voice_pref': switch (voicePreference) {
               VoicePreference.discord => 'discord',
@@ -896,6 +1149,58 @@ class SupabaseLobbyRepository implements ILobbyRepository {
     } catch (e) {
       return FailureResult<DuoLobby>(NetworkFailure('Erro ao criar lobby: $e'));
     }
+  }
+
+  @override
+  Stream<List<DuoLobby>> watchActiveLobbies({
+    String? gameFilter,
+    LobbyMode? modeFilter,
+  }) {
+    return _client
+        .from('duo_lobbies')
+        .stream(primaryKey: const <String>['id'])
+        .order('expires_at', ascending: true)
+        .map((rows) {
+          final now = DateTime.now();
+          return rows
+              .map(
+                (r) => DuoLobby(
+                  id: r['id'].toString(),
+                  hostId: r['host_id'].toString(),
+                  hostDisplayName: 'Player Online',
+                  hostUsername: 'duo_host',
+                  hostVerified: true,
+                  gameTitle:
+                      (gameFilter != null &&
+                          gameFilter.isNotEmpty &&
+                          gameFilter != 'Todos')
+                      ? gameFilter
+                      : 'Valorant',
+                  mode: LobbyMode.values.firstWhere(
+                    (m) => m.name == r['mode'],
+                    orElse: () => LobbyMode.casual,
+                  ),
+                  voicePreference: switch (r['voice_pref']) {
+                    'in_game' => VoicePreference.inGame,
+                    'text_only' => VoicePreference.textOnly,
+                    _ => VoicePreference.discord,
+                  },
+                  notes: (r['notes'] as String?) ?? '',
+                  expiresAt:
+                      DateTime.tryParse(r['expires_at'] as String? ?? '') ??
+                      now.add(const Duration(hours: 2)),
+                  compatibilityScore: 90,
+                ),
+              )
+              .where((lobby) {
+                if (!lobby.isActiveAt(now)) return false;
+                if (modeFilter != null && lobby.mode != modeFilter) {
+                  return false;
+                }
+                return true;
+              })
+              .toList(growable: false);
+        });
   }
 }
 
@@ -1072,6 +1377,173 @@ ChatMessageType _parseMessageType(String? raw) {
   };
 }
 
+String _slugifyGameTitle(String raw) {
+  return raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[áàâãä]'), 'a')
+      .replaceAll(RegExp(r'[éèêë]'), 'e')
+      .replaceAll(RegExp(r'[íìîï]'), 'i')
+      .replaceAll(RegExp(r'[óòôõö]'), 'o')
+      .replaceAll(RegExp(r'[úùûü]'), 'u')
+      .replaceAll('ç', 'c')
+      .replaceAll("'", '')
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+}
+
+GamerPlatform _parseGamerPlatform(String raw) {
+  return switch (raw.trim().toLowerCase()) {
+    'ps5' || 'ps4' || 'playstation' => GamerPlatform.ps5,
+    'xbox' => GamerPlatform.xbox,
+    'switch' || 'nintendo' => GamerPlatform.switchConsole,
+    'mobile' || 'android' || 'ios' => GamerPlatform.mobile,
+    _ => GamerPlatform.pc,
+  };
+}
+
+/// Maps Postgres `public.badge_code` SQL enum strings to [GgBadgeCode].
+GgBadgeCode? parseDbBadgeCode(String? raw) {
+  if (raw == null) return null;
+  return switch (raw.trim().toLowerCase()) {
+    'good_comms' || 'greatcomms' => GgBadgeCode.greatComms,
+    'zero_tilt' || 'zerotilt' => GgBadgeCode.zeroTilt,
+    'squad_partner' || 'squadpartner' => GgBadgeCode.squadPartner,
+    'great_vibe' || 'greatvibe' => GgBadgeCode.greatVibe,
+    'respectful' => GgBadgeCode.respectful,
+    _ => null,
+  };
+}
+
+List<UserGameEntry> _parseGamesJson(dynamic raw) {
+  if (raw is! List<dynamic>) return const <UserGameEntry>[];
+  final result = <UserGameEntry>[];
+  var order = 1;
+  for (final item in raw) {
+    if (item is! Map<dynamic, dynamic>) continue;
+    final title = (item['title'] as String?)?.trim() ?? '';
+    if (title.isEmpty) continue;
+    final slug = (item['slug'] as String?)?.trim().isNotEmpty == true
+        ? (item['slug'] as String).trim()
+        : _slugifyGameTitle(title);
+    final rawPlatforms = <GamerPlatform>{};
+    if (item['platforms'] is List<dynamic>) {
+      for (final p in item['platforms'] as List<dynamic>) {
+        rawPlatforms.add(_parseGamerPlatform(p.toString()));
+      }
+    } else if (item['platform'] is String &&
+        (item['platform'] as String).trim().isNotEmpty) {
+      rawPlatforms.add(_parseGamerPlatform(item['platform'] as String));
+    }
+    if (rawPlatforms.isEmpty) {
+      rawPlatforms.add(GamerPlatform.pc);
+    }
+    final genres = (item['genres'] as List<dynamic>? ?? const <dynamic>[])
+        .map((e) => e.toString())
+        .where((e) => e.trim().isNotEmpty)
+        .toList(growable: false);
+    result.add(
+      UserGameEntry(
+        gameId: ((item['game_id'] ?? item['id']) as num?)?.toInt() ?? order,
+        title: title,
+        slug: slug.isEmpty ? 'game-$order' : slug,
+        genres: genres,
+        platforms: rawPlatforms.toList(growable: false),
+        supportsCrossplay: (item['supports_crossplay'] as bool?) ?? false,
+        priorityOrder: (item['priority_order'] as num?)?.toInt() ?? order,
+        rankLabel: item['rank_label'] as String?,
+        isRankOcrVerified: (item['is_rank_ocr_verified'] as bool?) ?? false,
+        verifiedGamertag: item['verified_gamertag'] as String?,
+        hoursPlayed: (item['hours_played'] as num?)?.toInt() ?? 0,
+      ),
+    );
+    order++;
+  }
+  return List<UserGameEntry>.unmodifiable(result);
+}
+
+List<GgBadgeCode> _parseBadgesJson(dynamic raw) {
+  if (raw is! List<dynamic>) return const <GgBadgeCode>[];
+  final seen = <GgBadgeCode>{};
+  final badges = <GgBadgeCode>[];
+  for (final item in raw) {
+    String? rawCode;
+    if (item is String) {
+      rawCode = item;
+    } else if (item is Map<dynamic, dynamic>) {
+      rawCode = (item['badge_code'] ?? item['code'])?.toString();
+    }
+    final parsed = parseDbBadgeCode(rawCode);
+    if (parsed != null && seen.add(parsed)) {
+      badges.add(parsed);
+    }
+  }
+  return List<GgBadgeCode>.unmodifiable(badges);
+}
+
+List<String> _parsePhotosJson(dynamic raw) {
+  if (raw is! List<dynamic>) return const <String>[];
+  final paths = <String>[];
+  for (final item in raw) {
+    if (item is String && item.trim().isNotEmpty) {
+      paths.add(item.trim());
+    } else if (item is Map<dynamic, dynamic>) {
+      final path = item['storage_path']?.toString().trim();
+      if (path != null && path.isNotEmpty) {
+        paths.add(path);
+      }
+    }
+  }
+  return List<String>.unmodifiable(paths);
+}
+
+/// Maps a Supabase profile / RPC row (`get_discovery_deck`, `get_my_matches_with_peers`,
+/// or `profiles`) into [GamerProfile], hydrating `shared_games`/`games`,
+/// `badges`/`gg_badges`, and `photos`.
+@visibleForTesting
+GamerProfile mapSupabaseProfileRow(Map<String, dynamic> row) =>
+    _mapProfileRow(row);
+
+/// Builds a [DiscoveryCandidate] from a `get_discovery_deck` RPC row,
+/// preserving the server-computed `compatibility_score` and `shared_games` when present.
+@visibleForTesting
+DiscoveryCandidate buildDiscoveryCandidateFromSupabaseRow({
+  required Map<String, dynamic> row,
+  required GamerProfile me,
+  required IMatchScoringStrategy strategy,
+}) {
+  final profile = _mapProfileRow(row);
+  final computed = strategy.calculate(me: me, target: profile);
+  final serverScore = (row['compatibility_score'] as num?)?.toInt();
+  final serverSharedGames = _parseGamesJson(
+    row['shared_games'],
+  ).map((g) => g.title).toList(growable: false);
+
+  final effectiveScore = serverScore != null
+      ? serverScore.clamp(0, 100)
+      : computed.totalScorePercent;
+  final effectiveCommonGames = serverSharedGames.isNotEmpty
+      ? serverSharedGames
+      : computed.commonGames;
+
+  final breakdown = MatchScoreBreakdown(
+    totalScorePercent: effectiveScore,
+    rawTotalScore: serverScore != null
+        ? (effectiveScore / 100.0).clamp(0.0, 1.0)
+        : computed.rawTotalScore,
+    rankScore: computed.rankScore,
+    gamesScore: computed.gamesScore,
+    scheduleScore: computed.scheduleScore,
+    dnaScore: computed.dnaScore,
+    proximityScore: computed.proximityScore,
+    commonGames: effectiveCommonGames,
+    commonHoursPerWeek: computed.commonHoursPerWeek,
+    longestContinuousWindowHours: computed.longestContinuousWindowHours,
+    strategyName: computed.strategyName,
+  );
+  return DiscoveryCandidate(profile: profile, breakdown: breakdown);
+}
+
 GamerProfile _mapProfileRow(Map<String, dynamic> row) {
   final ageYears = (row['age_years'] as num?)?.toInt();
   final birthRaw = row['birth_date'] as String?;
@@ -1092,6 +1564,11 @@ GamerProfile _mapProfileRow(Map<String, dynamic> row) {
       WeeklyScheduleMask.empty();
   final dnaMap =
       (row['gamer_dna'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+
+  final games = _parseGamesJson(row['shared_games'] ?? row['games']);
+  final badges = _parseBadgesJson(row['badges'] ?? row['gg_badges']);
+  final photos = _parsePhotosJson(row['photos']);
+  final derivedPlatforms = games.expand((g) => g.platforms).toSet().toList();
 
   return GamerProfile(
     id: ((row['id'] ?? row['profile_id']) as String),
@@ -1116,13 +1593,16 @@ GamerProfile _mapProfileRow(Map<String, dynamic> row) {
       archetypeTitle: (dnaMap['archetype'] as String?) ?? 'Tático Tranquilo',
     ),
     scheduleMask: scheduleMask,
-    games: const <UserGameEntry>[],
-    platforms: const <GamerPlatform>[GamerPlatform.pc],
-    ggBadges: const <GgBadgeCode>[],
+    games: games,
+    platforms: derivedPlatforms.isEmpty
+        ? const <GamerPlatform>[GamerPlatform.pc]
+        : List<GamerPlatform>.unmodifiable(derivedPlatforms),
+    ggBadges: badges,
     isLivenessVerified: (row['is_liveness_verified'] as bool?) ?? false,
     e2eePublicKeyB64: (row['e2ee_public_key'] as String?) ?? '',
     discordHandle: row['discord_handle'] as String?,
     steamId: row['steam_id'] as String?,
+    photoPaths: photos,
     onlyVerifiedFilter: (row['only_verified_filter'] as bool?) ?? false,
     receiverFirstMode: (row['women_or_receiver_first'] as bool?) ?? false,
   );

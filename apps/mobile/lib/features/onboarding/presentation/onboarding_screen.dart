@@ -9,6 +9,8 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/widgets/nexus_ui_kit.dart';
 import '../../profile/domain/gamer_profile.dart';
 import '../../verification/data/mlkit_verifiers.dart';
+import '../../verification/domain/verification_contracts.dart';
+import '../../verification/presentation/liveness_camera_screen.dart';
 
 /// Screen 2 — Onboarding em 4 Passos Rápidos (< 90s):
 /// (1) Identidade 18+
@@ -68,9 +70,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   // Step 4
   bool _photoWebpPrepared = true;
+  final List<String> _uploadedPhotoPaths = <String>[];
   bool _livenessVerified = false;
   String? _livenessSummary;
   String? _ocrRankSummary;
+  ({String game, String rank, String gamertag})? _verifiedRankProof;
   bool _isRunningVerification = false;
 
   @override
@@ -106,37 +110,122 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     });
   }
 
-  Future<void> _runLivenessCheck() async {
+  Future<void> _pickAndUploadPhoto() async {
+    if (_uploadedPhotoPaths.length >= 4) return;
     setState(() => _isRunningVerification = true);
-    final verifier = MlKitLivenessVerifier();
-    final result = await verifier.verify();
-    if (!mounted) return;
-    setState(() {
-      _isRunningVerification = false;
-      result.fold(
-        onSuccess: (proof) {
-          _livenessVerified = proof.isVerified;
-          _livenessSummary = proof.summary;
+    try {
+      final pickedRes = await ref
+          .read(galleryImagePickerProvider)
+          .pickFromGallery(maxWidth: 720, maxHeight: 720, imageQuality: 72);
+      if (!mounted) return;
+      final picked = pickedRes.valueOrNull;
+      if (picked == null) {
+        final failure = pickedRes.failureOrNull;
+        if (failure != null) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(failure.message)));
+        }
+        return;
+      }
+
+      final slot = _uploadedPhotoPaths.length + 1;
+      final uploadRes = await ref
+          .read(profileRepositoryProvider)
+          .uploadSanitizedAvatar(
+            rawBytes: picked.bytes,
+            fileName: picked.name,
+            position: slot,
+            isPrimary: slot == 1,
+          );
+      if (!mounted) return;
+      uploadRes.fold(
+        onSuccess: (storagePath) {
+          setState(() {
+            _uploadedPhotoPaths.add(storagePath);
+            _photoWebpPrepared = true;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Foto #$slot otimizada (sem EXIF) enviada para profile-photos!',
+              ),
+            ),
+          );
         },
         onFailure: (failure) {
-          _livenessSummary = failure.message;
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(failure.message)));
         },
       );
-    });
+    } finally {
+      if (mounted) setState(() => _isRunningVerification = false);
+    }
+  }
+
+  Future<void> _runLivenessCheck() async {
+    setState(() => _isRunningVerification = true);
+    try {
+      final proof = await Navigator.of(context).push<VerificationProof>(
+        MaterialPageRoute<VerificationProof>(
+          builder: (_) => const LivenessCameraScreen(),
+        ),
+      );
+      if (!mounted) return;
+      if (proof != null) {
+        setState(() {
+          _livenessVerified = proof.isVerified;
+          _livenessSummary = proof.summary;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isRunningVerification = false);
+    }
   }
 
   Future<void> _runRankOcrCheck() async {
     setState(() => _isRunningVerification = true);
-    final verifier = MlKitRankOcrVerifier();
-    final result = await verifier.verify();
-    if (!mounted) return;
-    setState(() {
-      _isRunningVerification = false;
-      result.fold(
-        onSuccess: (proof) => _ocrRankSummary = proof.summary,
-        onFailure: (failure) => _ocrRankSummary = failure.message,
+    try {
+      final pickedRes = await ref
+          .read(galleryImagePickerProvider)
+          .pickFromGallery();
+      if (!mounted) return;
+      final picked = pickedRes.valueOrNull;
+      final verifier = picked != null
+          ? MlKitRankOcrVerifier(imagePath: picked.path)
+          : MlKitRankOcrVerifier();
+      final result = await verifier.verify();
+      if (!mounted) return;
+      await result.fold(
+        onSuccess: (proof) async {
+          final gameTitle = proof.extractedGame ?? 'Valorant';
+          final rankLabel = proof.extractedRank ?? 'Verificado';
+          final gamertag = proof.extractedGamertag ?? 'Player#BR1';
+          await ref
+              .read(profileRepositoryProvider)
+              .saveVerifiedGameRank(
+                gameTitle: gameTitle,
+                rankLabel: rankLabel,
+                gamertag: gamertag,
+              );
+          if (!mounted) return;
+          setState(() {
+            _verifiedRankProof = (
+              game: gameTitle,
+              rank: rankLabel,
+              gamertag: gamertag,
+            );
+            _ocrRankSummary = proof.summary;
+          });
+        },
+        onFailure: (failure) async {
+          setState(() => _ocrRankSummary = failure.message);
+        },
       );
-    });
+    } finally {
+      if (mounted) setState(() => _isRunningVerification = false);
+    }
   }
 
   Future<void> _nextOrFinish() async {
@@ -171,6 +260,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final chosenGames = store.gamesCatalog
         .where((g) => _selectedGameSlugs.contains(g.slug))
         .take(5)
+        .map((g) {
+          final rankProof = _verifiedRankProof;
+          if (rankProof != null &&
+              g.title.toLowerCase() == rankProof.game.toLowerCase()) {
+            return g.copyWith(
+              rankLabel: rankProof.rank,
+              isRankOcrVerified: true,
+              verifiedGamertag: rankProof.gamertag,
+            );
+          }
+          return g;
+        })
         .toList();
 
     final current = ref.read(myProfileProvider);
@@ -200,6 +301,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         archetypeTitle: archetype,
       ),
       scheduleMask: _scheduleMask,
+      photoPaths: _uploadedPhotoPaths.isEmpty
+          ? current.photoPaths
+          : _uploadedPhotoPaths,
       isLivenessVerified: _livenessVerified,
     );
 
@@ -703,8 +807,24 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 contentPadding: EdgeInsets.zero,
                 value: _photoWebpPrepared,
                 onChanged: (v) => setState(() => _photoWebpPrepared = v),
-                title: const Text('Avatar Cyber-Velvet otimizado (64 KB WebP)'),
-                subtitle: const Text('Metadados EXIF removidos localmente'),
+                title: const Text('Avatar Cyber-Velvet otimizado (<= 80 KB)'),
+                subtitle: Text(
+                  _uploadedPhotoPaths.isEmpty
+                      ? 'Metadados EXIF removidos localmente'
+                      : '${_uploadedPhotoPaths.length}/4 foto(s) enviada(s) sem EXIF',
+                ),
+              ),
+              const SizedBox(height: NexusSpacing.sm),
+              OutlinedButton.icon(
+                key: const Key('onboarding_pick_photo_cta'),
+                onPressed:
+                    _isRunningVerification || _uploadedPhotoPaths.length >= 4
+                    ? null
+                    : _pickAndUploadPhoto,
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: Text(
+                  'Enviar Foto da Galeria (${_uploadedPhotoPaths.length}/4)',
+                ),
               ),
             ],
           ),

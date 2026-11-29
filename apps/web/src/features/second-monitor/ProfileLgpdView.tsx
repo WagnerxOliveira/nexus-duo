@@ -8,10 +8,16 @@ import {
   Download,
   ExternalLink,
   KeyRound,
+  Lock,
   ShieldCheck,
+  Smartphone,
   Trash2,
 } from 'lucide-react';
-import type { GamerProfile, LgpdExportPayload } from '@/core/domain/types';
+import type {
+  GamerProfile,
+  LgpdExportPayload,
+  VaultBackupStatus,
+} from '@/core/domain/types';
 import { DAYS_PT_BR, WeeklyScheduleMask } from '@/core/algo/scheduleDp';
 
 interface ProfileLgpdViewProps {
@@ -22,6 +28,8 @@ interface ProfileLgpdViewProps {
   onUpdateProfile: (patch: Partial<GamerProfile>) => Promise<void>;
   onExportLgpd: () => Promise<LgpdExportPayload>;
   onDeleteAccount: () => Promise<void>;
+  vaultStatus: VaultBackupStatus | null;
+  onOpenVault: () => void;
 }
 
 const QUICK_WINDOWS = [
@@ -39,6 +47,8 @@ export function ProfileLgpdView({
   onUpdateProfile,
   onExportLgpd,
   onDeleteAccount,
+  vaultStatus,
+  onOpenVault,
 }: ProfileLgpdViewProps) {
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [discordHandle, setDiscordHandle] = useState(currentUser.discordHandle);
@@ -288,6 +298,30 @@ export function ProfileLgpdView({
           <p className="mt-1 break-all font-mono text-xs text-nexus-cyber">
             {currentUser.e2eePublicKeyB64}
           </p>
+        </div>
+
+        {/* Multi-Device E2EE Vault Sync Panel */}
+        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-nexus-primary/35 bg-nexus-primary/10 p-4 sm:flex-row sm:items-center">
+          <div className="space-y-1">
+            <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
+              <Smartphone className="h-4 w-4 text-nexus-cyber" />
+              Cofre E2EE (Sincronizar Celular &lt;-&gt; 2º Monitor)
+            </p>
+            <p className="text-xs text-nexus-text-secondary">
+              {vaultStatus?.hasCloudBackup
+                ? `Backup cifrado PBKDF2 310k + AES-256-GCM ativo (v${vaultStatus.keyVersion ?? 1}).`
+                : 'Proteja sua chave privada X25519 com Frase-Cofre para ler as mesmas conversas no celular e PC.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="profile-open-vault-button"
+            onClick={onOpenVault}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl nexus-brand-gradient px-4 py-2.5 text-xs font-semibold text-white shadow-nexus-primary transition hover:opacity-95"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            Abrir Cofre E2EE
+          </button>
         </div>
 
         <div className="flex flex-wrap gap-3">

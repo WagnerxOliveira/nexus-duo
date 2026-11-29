@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   Compass,
   Lock,
@@ -14,11 +15,13 @@ import type {
   CreateLobbyInput,
   DecryptedChatMessage,
   DiscoveryCandidate,
+  DiscoveryFilters,
   DuoLobby,
   GamerProfile,
   GgBadgeCode,
   MatchRecord,
   SwipeAction,
+  VaultBackupStatus,
 } from '@/core/domain/types';
 import {
   createNexusRepository,
@@ -33,19 +36,34 @@ import { E2EEChatView } from '@/features/second-monitor/E2EEChatView';
 import { DuoLobbyView } from '@/features/second-monitor/DuoLobbyView';
 import { ProfileLgpdView } from '@/features/second-monitor/ProfileLgpdView';
 import { RightContextPanel } from '@/features/second-monitor/RightContextPanel';
+import { E2EEVaultModal } from '@/features/second-monitor/E2EEVaultModal';
+import { useSecondMonitorRealtime } from '@/features/second-monitor/useSecondMonitorRealtime';
 
 type ActiveTab = 'discover' | 'chat' | 'lobby' | 'profile';
 
+const DEFAULT_FILTERS: DiscoveryFilters = {
+  minAge: 18,
+  maxAge: 50,
+  maxDistanceKm: 100,
+  onlyVerified: false,
+  gameQuery: '',
+};
+
 export function SecondMonitorWorkspace() {
+  const searchParams = useSearchParams();
+  const forceDemo = searchParams.get('demo') === '1';
+
   const repoRef = useRef<INexusRepository | null>(null);
-  if (!repoRef.current) {
-    repoRef.current = createNexusRepository();
+  const forceDemoRef = useRef<boolean>(forceDemo);
+  if (!repoRef.current || forceDemoRef.current !== forceDemo) {
+    repoRef.current = createNexusRepository(undefined, { forceDemo });
+    forceDemoRef.current = forceDemo;
   }
   const repo = repoRef.current;
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('discover');
   const [strategyMode, setStrategyMode] = useState<'hybrid' | 'coop'>('hybrid');
-  const [onlyVerifiedFilter, setOnlyVerifiedFilter] = useState(false);
+  const [filters, setFilters] = useState<DiscoveryFilters>(DEFAULT_FILTERS);
 
   const [currentUser, setCurrentUser] = useState<GamerProfile | null>(null);
   const [candidates, setCandidates] = useState<DiscoveryCandidate[]>([]);
@@ -56,22 +74,26 @@ export function SecondMonitorWorkspace() {
   const [celebrationMatch, setCelebrationMatch] = useState<MatchRecord | null>(
     null,
   );
+  const [vaultStatus, setVaultStatus] = useState<VaultBackupStatus | null>(null);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadWorkspace = useCallback(
-    async (mode: 'hybrid' | 'coop', onlyVerified: boolean) => {
+    async (mode: 'hybrid' | 'coop', currentFilters: DiscoveryFilters) => {
       const strategy = createScoringStrategy(mode);
-      const [me, deck, currentMatches, activeLobbies] = await Promise.all([
+      const [me, deck, currentMatches, activeLobbies, vault] = await Promise.all([
         repo.getCurrentUser(),
-        repo.getDiscoveryDeck(strategy, { onlyVerified }),
+        repo.getDiscoveryDeck(strategy, currentFilters),
         repo.getMatches(),
         repo.getActiveLobbies(),
+        repo.getVaultStatus(),
       ]);
 
       setCurrentUser(me);
       setCandidates(deck);
       setMatches(currentMatches);
       setLobbies(activeLobbies);
+      setVaultStatus(vault);
 
       setSelectedMatchId((prev) => {
         if (prev && currentMatches.some((m) => m.id === prev)) {
@@ -85,8 +107,8 @@ export function SecondMonitorWorkspace() {
   );
 
   useEffect(() => {
-    void loadWorkspace(strategyMode, onlyVerifiedFilter);
-  }, [loadWorkspace, strategyMode, onlyVerifiedFilter]);
+    void loadWorkspace(strategyMode, filters);
+  }, [loadWorkspace, strategyMode, filters]);
 
   useEffect(() => {
     if (!selectedMatchId) {
@@ -103,6 +125,43 @@ export function SecondMonitorWorkspace() {
       cancelled = true;
     };
   }, [repo, selectedMatchId]);
+
+  const handleRealtimeMessage = useCallback(
+    (incomingMatchId: string) => {
+      void repo.getMatches().then(setMatches);
+      if (incomingMatchId === selectedMatchId) {
+        void repo.getMessages(incomingMatchId).then(setMessages);
+      }
+    },
+    [repo, selectedMatchId],
+  );
+
+  const handleRealtimeLobbies = useCallback(() => {
+    void repo.getActiveLobbies().then(setLobbies);
+  }, [repo]);
+
+  const { isRealtimeConnected } = useSecondMonitorRealtime({
+    enabled: repo.mode === 'supabase',
+    activeTab,
+    selectedMatchId,
+    onNewMessage: handleRealtimeMessage,
+    onLobbiesChanged: handleRealtimeLobbies,
+  });
+
+  // Update browser tab title with live unread counter for 2nd Monitor awareness
+  const totalUnread = useMemo(
+    () => matches.reduce((sum, m) => sum + (m.unreadCount > 0 ? m.unreadCount : 0), 0),
+    [matches],
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const baseTitle = 'Modo 2º Monitor · NEXUS DUO';
+    document.title = totalUnread > 0 ? `(${totalUnread}) NEXUS DUO` : baseTitle;
+    return () => {
+      document.title = baseTitle;
+    };
+  }, [totalUnread]);
 
   const activeMatch = useMemo(
     () => matches.find((m) => m.id === selectedMatchId) ?? null,
@@ -128,7 +187,7 @@ export function SecondMonitorWorkspace() {
     introNote?: string,
   ) {
     const result = await repo.swipeProfile(targetId, action, introNote);
-    await loadWorkspace(strategyMode, onlyVerifiedFilter);
+    await loadWorkspace(strategyMode, filters);
     if (result.matched && result.match) {
       setSelectedMatchId(result.match.id);
       setCelebrationMatch(result.match);
@@ -136,9 +195,10 @@ export function SecondMonitorWorkspace() {
   }
 
   async function handleResetDemoDeck() {
-    repoRef.current = createNexusRepository();
+    repoRef.current = createNexusRepository(undefined, { forceDemo });
     setCelebrationMatch(null);
-    await loadWorkspace(strategyMode, onlyVerifiedFilter);
+    setFilters(DEFAULT_FILTERS);
+    await loadWorkspace(strategyMode, DEFAULT_FILTERS);
   }
 
   async function handleSendMessage(plaintext: string) {
@@ -181,7 +241,7 @@ export function SecondMonitorWorkspace() {
       'super_duo',
       `Vi sua lobby de ${lobby.gameTitle} no Duo Agora! Bora jogar?`,
     );
-    await loadWorkspace(strategyMode, onlyVerifiedFilter);
+    await loadWorkspace(strategyMode, filters);
     if (result.match) {
       setSelectedMatchId(result.match.id);
       setActiveTab('chat');
@@ -191,18 +251,34 @@ export function SecondMonitorWorkspace() {
   async function handleGiveBadge(badge: GgBadgeCode) {
     if (!activeMatch) return;
     await repo.giveGgBadge(activeMatch.peer.id, activeMatch.id, badge);
-    await loadWorkspace(strategyMode, onlyVerifiedFilter);
+    await loadWorkspace(strategyMode, filters);
   }
 
   async function handleBlockPeer() {
     if (!activeMatch) return;
     await repo.blockPeer(activeMatch.peer.id);
-    await loadWorkspace(strategyMode, onlyVerifiedFilter);
+    await loadWorkspace(strategyMode, filters);
   }
 
   async function handleUpdateProfile(patch: Partial<GamerProfile>) {
     await repo.updateCurrentUserProfile(patch);
-    await loadWorkspace(strategyMode, onlyVerifiedFilter);
+    await loadWorkspace(strategyMode, filters);
+  }
+
+  async function handleSaveVaultBackup(passphrase: string) {
+    const updated = await repo.saveKeyBackup(passphrase);
+    setVaultStatus(updated);
+    return updated;
+  }
+
+  async function handleRestoreVaultBackup(passphrase: string) {
+    const updated = await repo.restoreKeyBackup(passphrase);
+    setVaultStatus(updated);
+    if (selectedMatchId) {
+      const reloadedMessages = await repo.getMessages(selectedMatchId);
+      setMessages(reloadedMessages);
+    }
+    return updated;
   }
 
   const navItems: readonly {
@@ -212,7 +288,12 @@ export function SecondMonitorWorkspace() {
     badge?: number;
   }[] = [
     { id: 'discover', label: 'Deck', icon: Compass, badge: candidates.length },
-    { id: 'chat', label: 'Chat', icon: MessageSquare, badge: matches.length },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: MessageSquare,
+      badge: totalUnread > 0 ? totalUnread : matches.length,
+    },
     { id: 'lobby', label: 'Duo Agora', icon: Radio, badge: lobbies.length },
     { id: 'profile', label: 'Perfil', icon: User },
   ];
@@ -277,11 +358,13 @@ export function SecondMonitorWorkspace() {
             className="rounded-lg border border-nexus-success/35 bg-nexus-success/10 px-2 py-1 text-[10px] font-bold text-nexus-success"
             title={
               repo.mode === 'demo'
-                ? 'Modo Demo Local (sem Supabase URL configurada)'
-                : 'Conectado ao Supabase Zero-Trust'
+                ? 'Modo Demo Local'
+                : isRealtimeConnected
+                  ? 'Conectado ao Supabase Realtime (aba visível)'
+                  : 'Conectado ao Supabase Zero-Trust'
             }
           >
-            {repo.mode === 'demo' ? 'DEMO' : 'LIVE'}
+            {repo.mode === 'demo' ? 'DEMO' : isRealtimeConnected ? 'RT' : 'LIVE'}
           </span>
           <AvatarArt
             glyph={currentUser.avatarGlyph}
@@ -299,6 +382,12 @@ export function SecondMonitorWorkspace() {
           <NexusLogo />
         </Link>
         <div className="flex items-center gap-2">
+          <Link
+            href="/auth/login"
+            className="rounded-full border border-white/10 bg-nexus-surface px-2.5 py-1 text-[11px] font-semibold text-nexus-text-secondary hover:text-white"
+          >
+            Conta
+          </Link>
           <span className="inline-flex items-center gap-1 rounded-full border border-nexus-success/35 bg-nexus-success/10 px-2.5 py-1 text-[11px] font-semibold text-nexus-success">
             <Lock className="h-3 w-3" />
             E2EE · {repo.mode === 'demo' ? 'Demo' : 'Live'}
@@ -456,6 +545,8 @@ export function SecondMonitorWorkspace() {
             onResetDeck={handleResetDemoDeck}
             strategyMode={strategyMode}
             onChangeStrategy={setStrategyMode}
+            filters={filters}
+            onChangeFilters={setFilters}
           />
         )}
 
@@ -467,6 +558,7 @@ export function SecondMonitorWorkspace() {
             onSendMessage={handleSendMessage}
             onGiveBadge={handleGiveBadge}
             onBlockPeer={handleBlockPeer}
+            onOpenVault={() => setVaultModalOpen(true)}
           />
         )}
 
@@ -482,14 +574,18 @@ export function SecondMonitorWorkspace() {
           <ProfileLgpdView
             currentUser={currentUser}
             repoMode={repo.mode}
-            onlyVerifiedFilter={onlyVerifiedFilter}
-            onToggleOnlyVerified={setOnlyVerifiedFilter}
+            onlyVerifiedFilter={Boolean(filters.onlyVerified)}
+            onToggleOnlyVerified={(next) =>
+              setFilters((prev) => ({ ...prev, onlyVerified: next }))
+            }
             onUpdateProfile={handleUpdateProfile}
             onExportLgpd={() => repo.exportLgpdData()}
             onDeleteAccount={async () => {
               await repo.deleteAccount();
-              await loadWorkspace(strategyMode, onlyVerifiedFilter);
+              await loadWorkspace(strategyMode, filters);
             }}
+            vaultStatus={vaultStatus}
+            onOpenVault={() => setVaultModalOpen(true)}
           />
         )}
       </main>
@@ -541,6 +637,15 @@ export function SecondMonitorWorkspace() {
           onClose={() => setCelebrationMatch(null)}
         />
       )}
+
+      {/* Multi-Device E2EE Key Vault Modal */}
+      <E2EEVaultModal
+        open={vaultModalOpen}
+        status={vaultStatus}
+        onClose={() => setVaultModalOpen(false)}
+        onSaveBackup={handleSaveVaultBackup}
+        onRestoreBackup={handleRestoreVaultBackup}
+      />
     </div>
   );
 }

@@ -14,8 +14,10 @@ import 'package:nexus_duo/features/chat/presentation/chat_screen.dart';
 import 'package:nexus_duo/features/discovery/presentation/match_celebration_screen.dart';
 import 'package:nexus_duo/features/legal/presentation/legal_terms_screen.dart';
 import 'package:nexus_duo/features/onboarding/presentation/onboarding_screen.dart';
+import 'package:nexus_duo/features/profile/presentation/edit_profile_screen.dart';
 import 'package:nexus_duo/features/shared/data/demo_seed_repositories.dart';
 import 'package:nexus_duo/features/shared/domain/nexus_repositories.dart';
+import 'package:nexus_duo/features/verification/presentation/liveness_camera_screen.dart';
 
 const List<({String name, Size size})> _viewports =
     <({String name, Size size})>[
@@ -235,6 +237,30 @@ void main() {
         );
         expect(find.text('Meu Perfil & Gamer DNA'), findsOneWidget);
         expect(find.text('Exportar Gamer DNA Card (9:16)'), findsOneWidget);
+        expect(
+          find.text('Cofre E2EE — Sincronizar com 2º Monitor Web'),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('EditProfileScreen renders cleanly', (tester) async {
+        await _pumpAndAssertZeroOverflow(
+          tester,
+          screen: const EditProfileScreen(),
+          viewport: vp.size,
+        );
+        expect(find.text('Editar Perfil Gamer'), findsOneWidget);
+      });
+
+      testWidgets('LivenessCameraScreen fallback renders cleanly', (
+        tester,
+      ) async {
+        await _pumpAndAssertZeroOverflow(
+          tester,
+          screen: const LivenessCameraScreen(autoStartCamera: false),
+          viewport: vp.size,
+        );
+        expect(find.text('Selfie Liveness (On-Device)'), findsOneWidget);
       });
     });
   }

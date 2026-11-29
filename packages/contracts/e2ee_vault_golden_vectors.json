@@ -1,0 +1,53 @@
+{
+  "version": "1.0.0",
+  "algorithm": {
+    "kdf": "PBKDF2-HMAC-SHA256",
+    "iterations": 310000,
+    "salt_length_bytes": 16,
+    "derived_key_length_bytes": 32,
+    "cipher": "AES-256-GCM",
+    "nonce_length_bytes": 12,
+    "tag_length_bits": 128,
+    "aad_format": "UTF8(user_id + \":vault-v1\")",
+    "plaintext_format": "Raw 32-byte X25519 private key",
+    "ciphertext_serialization": "Base64(cipherTextBytes || authTag16Bytes)"
+  },
+  "vectors": [
+    {
+      "id": "vault-vector-1-clara-ascii",
+      "description": "Clara protege sua chave privada X25519 com frase-cofre ASCII forte",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "passphrase": "Valkyrie#Duo2026!Safe",
+      "private_key_b64": "YGkk4j92xxx0nYxvZXaTDjvg5nfX6c7kGaJyy7WcYEw=",
+      "salt_b64": "bilHiIuM1B4i0PBqcNZnjg==",
+      "nonce_b64": "o2F0Az+Q2jY3KaKS",
+      "aad_utf8": "11111111-1111-4111-8111-111111111111:vault-v1",
+      "expected_derived_key_b64": "hE+PsVJHOwBF80BMZPhglAND+uTa10sPHnSG/FdvrSs=",
+      "expected_encrypted_private_key_b64": "P08Q9vewJ123+RbYb2O15LDBHndJGK+TVgUg2SwMwgimY//JLMbJtxbbtU/Uvqrx"
+    },
+    {
+      "id": "vault-vector-2-lucas-ptbr-utf8",
+      "description": "Lucas usa frase-cofre PT-BR com acentos e símbolos para testar UTF-8",
+      "user_id": "22222222-2222-4222-8222-222222222222",
+      "passphrase": "Café&Ação-94%Seguro!",
+      "private_key_b64": "GBoXatNGHkeTsUwxJVuRz3jmYmLvGSGZ3rKuAzm7EGQ=",
+      "salt_b64": "vf03pMltnZ0djfUNKAnFOA==",
+      "nonce_b64": "RRDtdo27ujdz31Na",
+      "aad_utf8": "22222222-2222-4222-8222-222222222222:vault-v1",
+      "expected_derived_key_b64": "dmTwzEUeYT7Fkv49MpLVUIu27DuJ3cJDkLlbUvl/dio=",
+      "expected_encrypted_private_key_b64": "2tvsZiknztSfOLlftFodX6jKckelht+oQicInL4EzWH2qWIG2lBIqWduExlRFuKq"
+    },
+    {
+      "id": "vault-vector-3-bia-emoji-passphrase",
+      "description": "Bia usa frase-cofre multi-byte com emoji para sincronizar 2º monitor",
+      "user_id": "33333333-3333-4333-8333-333333333333",
+      "passphrase": "Stardew💜Cozy#2026",
+      "private_key_b64": "mDxrdIEKT0kPMg2oLQGg/ddn5zKVEGzMhsmFpvk4KF0=",
+      "salt_b64": "gfxn+nz3j9brELceBcVCOg==",
+      "nonce_b64": "BgDZv/WKRpx012Xz",
+      "aad_utf8": "33333333-3333-4333-8333-333333333333:vault-v1",
+      "expected_derived_key_b64": "Zwi69zv7D2NBJjTs1eGD9pRXKChcg57YxY7AhuozeAA=",
+      "expected_encrypted_private_key_b64": "6j3fi2p/U2mxFNj90R5P/W5RsAmto19gF5sgc3pX9+CgZJuBGBiVd7PoJXzlBUQF"
+    }
+  ]
+}
