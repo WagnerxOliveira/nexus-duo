@@ -5,7 +5,6 @@ import type {
   DiscoveryFilters,
   DuoLobby,
   EncryptedWireMessage,
-  GamerDna,
   GamerProfile,
   GgBadgeCode,
   LgpdExportPayload,
@@ -42,6 +41,15 @@ import {
   createInitialDemoLobbies,
   findDemoProfileByUsername,
 } from '@/core/data/demoSeed';
+import {
+  DB_TO_WEB_BADGE,
+  DEFAULT_PUBLIC_AVATAR_GRADIENT,
+  WEB_TO_DB_BADGE,
+  mapPublicGamerCardRow,
+  parseBadgesArray,
+  parseGamerDna,
+  parseGamesArray,
+} from '@/core/data/publicGamerCardMapper';
 import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
@@ -91,11 +99,7 @@ export interface INexusRepository {
   restoreKeyBackup(passphrase: string): Promise<VaultBackupStatus>;
 }
 
-const DEFAULT_AVATAR_GRADIENT: readonly [string, string, string] = [
-  '#8B5CF6',
-  '#06B6D4',
-  '#191F31',
-];
+const DEFAULT_AVATAR_GRADIENT = DEFAULT_PUBLIC_AVATAR_GRADIENT;
 
 function parseScheduleMaskToHours(rawMask: unknown): number[] {
   if (!Array.isArray(rawMask) || rawMask.length !== 3) {
@@ -111,101 +115,6 @@ function parseScheduleMaskToHours(rawMask: unknown): number[] {
   } catch {
     return DEMO_CURRENT_USER.scheduleHours.slice();
   }
-}
-
-function parseGamerDna(raw: unknown): GamerDna {
-  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const num = (key: string, fallback: number) => {
-    const val = Number(obj[key]);
-    return Number.isFinite(val) ? Math.min(100, Math.max(0, Math.round(val))) : fallback;
-  };
-  return {
-    competitive: num('competitive', 55),
-    voiceCall: num('voiceCall', num('social', 70)),
-    coopFocus: num('coopFocus', num('immersion', 75)),
-    nightOwl: num('nightOwl', 65),
-    intensity: num('intensity', num('chaos', 55)),
-    archetype:
-      typeof obj.archetype === 'string' && obj.archetype.trim().length > 0
-        ? obj.archetype
-        : 'Estrategista Co-op',
-    relationshipGoal:
-      typeof obj.relationshipGoal === 'string' && obj.relationshipGoal.trim().length > 0
-        ? obj.relationshipGoal
-        : 'Duo fixo + conexão real',
-  };
-}
-
-function parseGamesArray(raw: unknown): UserGame[] {
-  if (!Array.isArray(raw)) return [];
-  const accents = ['#8B5CF6', '#EC4899', '#06B6D4', '#10B981', '#F59E0B'];
-  return raw
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item, idx) => {
-      const title = String(item.title ?? 'Game');
-      const slug = String(
-        item.slug ?? title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-      );
-      const platformsRaw = Array.isArray(item.platforms)
-        ? item.platforms.map((p) => String(p))
-        : item.platform
-          ? [String(item.platform)]
-          : ['PC'];
-      const genresRaw = Array.isArray(item.genres)
-        ? item.genres.map((g) => String(g))
-        : ['Co-op'];
-      return {
-        id: String(item.game_id ?? item.id ?? `game-${slug}-${idx}`),
-        slug,
-        title,
-        genres: genresRaw,
-        platforms: platformsRaw,
-        preferredMode: 'coop' as LobbyMode,
-        supportsCrossplay: Boolean(item.supports_crossplay),
-        rankLabel: item.rank_label ? String(item.rank_label) : undefined,
-        isRankOcrVerified: Boolean(item.is_rank_ocr_verified),
-        verifiedGamertag: item.verified_gamertag
-          ? String(item.verified_gamertag)
-          : undefined,
-        hoursPlayed: Number(item.hours_played ?? 0) || 0,
-        priorityOrder: Number(item.priority_order ?? idx + 1) || idx + 1,
-        accentColor: accents[idx % accents.length] ?? '#8B5CF6',
-      };
-    });
-}
-
-const WEB_TO_DB_BADGE: Record<GgBadgeCode, string> = {
-  zero_tilt: 'zero_tilt',
-  boa_call: 'good_comms',
-  carregou_time: 'squad_partner',
-  cozy_vibes: 'great_vibe',
-  pontual_lobby: 'respectful',
-};
-
-const DB_TO_WEB_BADGE: Record<string, GgBadgeCode> = {
-  zero_tilt: 'zero_tilt',
-  good_comms: 'boa_call',
-  boa_call: 'boa_call',
-  squad_partner: 'carregou_time',
-  carregou_time: 'carregou_time',
-  great_vibe: 'cozy_vibes',
-  cozy_vibes: 'cozy_vibes',
-  respectful: 'pontual_lobby',
-  pontual_lobby: 'pontual_lobby',
-};
-
-function parseBadgesArray(raw: unknown): { code: GgBadgeCode; count: number }[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item) => {
-      const rawCode = String(item.badge_code ?? item.code ?? '');
-      const mapped = DB_TO_WEB_BADGE[rawCode];
-      return mapped
-        ? { code: mapped, count: Number(item.count ?? 1) || 1 }
-        : null;
-    })
-    .filter((b): b is { code: GgBadgeCode; count: number } => b !== null);
 }
 
 function parseIcebreakers(raw: unknown): string[] {
@@ -1448,35 +1357,11 @@ export class SupabaseNexusRepository implements INexusRepository {
     }
 
     const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
-    if (!row || !row.username) {
+    const mapped = mapPublicGamerCardRow(row);
+    if (!mapped) {
       return this.fallback.getPublicProfileByUsername(username);
     }
-
-    const displayName = String(row.display_name ?? row.username);
-    return {
-      id: String(row.profile_id ?? row.id ?? row.username),
-      username: String(row.username),
-      displayName,
-      age: 24,
-      cityLabel: String(row.city_label ?? 'Brasil'),
-      distanceKm: 0,
-      distanceBucket: 'Público',
-      bio: String(row.bio ?? ''),
-      promptQuestion: 'Gamer DNA Público',
-      promptAnswer: 'Encontre-me no NEXUS DUO para jogar em equipe.',
-      avatarGradient: DEFAULT_AVATAR_GRADIENT,
-      avatarGlyph: displayName.slice(0, 2).toUpperCase(),
-      isLivenessVerified: Boolean(row.is_liveness_verified),
-      isOnlineNow: false,
-      discordHandle: '',
-      riotOrSteamTag: '',
-      e2eePublicKeyB64: '',
-      gamerDna: parseGamerDna(row.gamer_dna),
-      scheduleHours: [],
-      games: parseGamesArray(row.games),
-      ggBadges: parseBadgesArray(row.gg_badges ?? row.badges),
-      primeScheduleLabel: 'Agenda 168h ativa',
-    };
+    return mapped;
   }
 
   async giveGgBadge(

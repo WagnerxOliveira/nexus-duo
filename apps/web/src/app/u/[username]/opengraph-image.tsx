@@ -1,6 +1,7 @@
 import { ImageResponse } from 'next/og';
 import { findDemoProfileByUsername } from '@/core/data/demoSeed';
-import { GG_BADGE_CATALOG, type GgBadgeCode } from '@/core/domain/types';
+import { mapDbBadgeToLabel } from '@/core/data/publicGamerCardMapper';
+import { GG_BADGE_CATALOG } from '@/core/domain/types';
 
 export const alt = 'NEXUS DUO — Gamer DNA Card';
 export const size = {
@@ -90,10 +91,14 @@ async function resolveOgCardData(rawUsername: string): Promise<OgCardData> {
             badges: badgesArr
               .slice(0, 3)
               .map((b) => {
-                const code = String((b as Record<string, unknown>).badge_code ?? '') as GgBadgeCode;
-                return GG_BADGE_CATALOG[code]?.label ?? code;
+                const rawCode = String(
+                  (b as Record<string, unknown>).badge_code ??
+                    (b as Record<string, unknown>).code ??
+                    '',
+                );
+                return mapDbBadgeToLabel(rawCode);
               })
-              .filter(Boolean),
+              .filter((label): label is string => Boolean(label)),
             primeSchedule: 'Agenda 168h sincronizada',
           };
         }

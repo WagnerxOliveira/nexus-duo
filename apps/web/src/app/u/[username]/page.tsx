@@ -8,6 +8,7 @@ import {
   DEMO_PROFILES,
   findDemoProfileByUsername,
 } from '@/core/data/demoSeed';
+import { mapPublicGamerCardRow } from '@/core/data/publicGamerCardMapper';
 import { HybridGamerScoringStrategy } from '@/core/algo/matchScoring';
 import { getSupabaseServerClient } from '@/core/supabase/server';
 import type { GamerProfile } from '@/core/domain/types';
@@ -35,35 +36,7 @@ async function resolvePublicProfile(username: string): Promise<GamerProfile | nu
   });
 
   const row = (Array.isArray(rpcData) ? rpcData[0] : rpcData) as Record<string, unknown> | null;
-  if (!row || !row.username) return null;
-
-  const rawDna = (row.gamer_dna ?? {}) as Record<string, unknown>;
-  const displayName = String(row.display_name ?? row.username);
-
-  return {
-    ...DEMO_PROFILES[0]!,
-    id: String(row.profile_id ?? row.id ?? row.username),
-    username: String(row.username),
-    displayName,
-    avatarGlyph: displayName.slice(0, 2).toUpperCase(),
-    bio: String(row.bio ?? 'Jogador verificado no NEXUS DUO.'),
-    cityLabel: String(row.city_label ?? 'Brasil'),
-    isLivenessVerified: Boolean(row.is_liveness_verified),
-    discordHandle: '',
-    e2eePublicKeyB64: '',
-    gamerDna: {
-      ...DEMO_PROFILES[0]!.gamerDna,
-      competitive: Number(rawDna.competitive ?? 60) || 60,
-      voiceCall: Number(rawDna.voiceCall ?? rawDna.social ?? 75) || 75,
-      coopFocus: Number(rawDna.coopFocus ?? rawDna.immersion ?? 80) || 80,
-      nightOwl: Number(rawDna.nightOwl ?? 70) || 70,
-      intensity: Number(rawDna.intensity ?? rawDna.chaos ?? 55) || 55,
-      archetype:
-        typeof rawDna.archetype === 'string' && rawDna.archetype.trim().length > 0
-          ? rawDna.archetype
-          : 'Estrategista Co-op',
-    },
-  };
+  return mapPublicGamerCardRow(row);
 }
 
 export async function generateMetadata({
